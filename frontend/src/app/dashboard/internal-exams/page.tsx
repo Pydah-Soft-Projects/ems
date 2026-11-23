@@ -3,13 +3,13 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { useToast } from '@/components/ui/Toast';
 import { api, ApiError } from '@/lib/api';
 import { getStoredUser } from '@/lib/auth';
 import { can } from '@/lib/permissions';
 import { Regulation } from '@/types/regulation';
-import { Exam, ExamStatus, CreateExamInput } from '@/types/exam';
-import { SubjectMappingEntry } from '@/types/subject';
+import { Exam, ExamStatus } from '@/types/exam';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, CardBody, CardHeader } from '@/components/ui/Card';
 import { Alert } from '@/components/ui/Alert';
@@ -21,20 +21,6 @@ import { Badge } from '@/components/ui/Badge';
 import { StatusFilter } from '@/components/ui/SoftSearch';
 import { Pagination } from '@/components/ui/Pagination';
 import { downloadTimetableNotificationPdf } from '@/lib/printExamNotificationPdf';
-
-interface InternalScopeOption {
-  key: string;
-  collegeId: number;
-  college: string;
-  courseId: number;
-  course: string;
-  branchId: number;
-  branch: string;
-  batch: string;
-  yearOfStudy: number;
-  semester: number;
-  mappings: SubjectMappingEntry[];
-}
 
 interface ScopeDisplayRow {
   college?: string | null;
@@ -55,7 +41,6 @@ interface GroupedScopeDisplay {
   branches: string[];
 }
 
-const creationSteps = ['Scope', 'Subjects', 'Dates', 'Review'];
 type ExamStatusFilter = 'all' | ExamStatus;
 
 const statusTabs: { id: ExamStatusFilter; label: string }[] = [
@@ -66,119 +51,6 @@ const statusTabs: { id: ExamStatusFilter; label: string }[] = [
   { id: 'published', label: 'Published' },
   { id: 'rejected', label: 'Rejected' },
 ];
-
-interface FilterOption {
-  value: string;
-  label: string;
-}
-
-function MultiSelectFilter({
-  label,
-  options,
-  values,
-  onChange,
-  disabled,
-  emptyMessage,
-}: {
-  label: string;
-  options: FilterOption[];
-  values: string[];
-  onChange: (values: string[]) => void;
-  disabled: boolean;
-  emptyMessage: string;
-}) {
-  const allSelected = options.length > 0 && values.length === options.length;
-
-  function toggle(value: string) {
-    onChange(
-      values.includes(value)
-        ? values.filter((selected) => selected !== value)
-        : [...values, value],
-    );
-  }
-
-  return (
-    <section className="space-y-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-medium text-slate-700">
-          {label}
-          {values.length > 0 ? ` (${values.length} selected)` : ''}
-        </h3>
-        {options.length > 0 ? (
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => onChange(allSelected ? [] : options.map((option) => option.value))}
-            className="text-xs font-medium text-[var(--primary)] hover:underline disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {allSelected ? 'Deselect all' : 'Select all'}
-          </button>
-        ) : null}
-      </div>
-      {options.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-[var(--border)] bg-slate-50 p-3 text-xs text-[var(--muted)]">
-          {emptyMessage}
-        </p>
-      ) : (
-        <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-[var(--border)] bg-white p-2">
-          {options.map((option) => (
-            <label
-              key={option.value}
-              className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
-            >
-              <input
-                type="checkbox"
-                checked={values.includes(option.value)}
-                disabled={disabled}
-                onChange={() => toggle(option.value)}
-              />
-              <span>{option.label}</span>
-            </label>
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
-function groupMappings(mappings: SubjectMappingEntry[]): InternalScopeOption[] {
-  const grouped = new Map<string, InternalScopeOption>();
-  for (const mapping of mappings) {
-    const parts = [
-      mapping.collegeId,
-      mapping.courseId,
-      mapping.branchId,
-      mapping.batch,
-      mapping.yearOfStudy,
-      mapping.semester,
-    ];
-    const key = JSON.stringify(parts);
-    const scope = grouped.get(key);
-    if (scope) {
-      scope.mappings.push(mapping);
-    } else {
-      grouped.set(key, {
-        key,
-        collegeId: mapping.collegeId,
-        college: mapping.collegeName,
-        courseId: mapping.courseId,
-        course: mapping.courseName,
-        branchId: mapping.branchId,
-        branch: mapping.branchName,
-        batch: mapping.batch,
-        yearOfStudy: mapping.yearOfStudy,
-        semester: mapping.semester,
-        mappings: [mapping],
-      });
-    }
-  }
-  return [...grouped.values()].sort((a, b) =>
-    `${a.college} ${a.course} ${a.branch} ${a.batch} ${a.yearOfStudy} ${a.semester}`
-      .localeCompare(
-        `${b.college} ${b.course} ${b.branch} ${b.batch} ${b.yearOfStudy} ${b.semester}`,
-      ),
-  );
-}
 
 function groupScopeDisplayRows(rows: ScopeDisplayRow[]): GroupedScopeDisplay[] {
   const grouped = new Map<string, GroupedScopeDisplay>();
@@ -231,6 +103,7 @@ function fmtDate(value: string | null | undefined) {
 }
 
 export default function InternalExamsPage() {
+  const router = useRouter();
   const toast = useToast();
   const user = getStoredUser();
   const canRead = can(user, ['internal_exams:read', 'internal_exams:write']);
@@ -238,6 +111,7 @@ export default function InternalExamsPage() {
   const canSubmit = can(user, 'exams:submit');
   const canApprove = can(user, 'exams:approve');
   const canPublish = can(user, 'exams:publish');
+
   const [regulations, setRegulations] = useState<Regulation[]>([]);
   const [exams, setExams] = useState<Exam[]>([]);
   const [statusFilter, setStatusFilter] = useState<ExamStatusFilter>('all');
@@ -252,25 +126,7 @@ export default function InternalExamsPage() {
   const [rejectRemarks, setRejectRemarks] = useState('');
   const [viewExam, setViewExam] = useState<Exam | null>(null);
   const [publishExam, setPublishExam] = useState<Exam | null>(null);
-  const [mappings, setMappings] = useState<SubjectMappingEntry[]>([]);
-  const [regulationId, setRegulationId] = useState('');
-  const [collegeIds, setCollegeIds] = useState<string[]>([]);
-  const [courseIds, setCourseIds] = useState<string[]>([]);
-  const [branchIds, setBranchIds] = useState<string[]>([]);
-  const [batches, setBatches] = useState<string[]>([]);
-  const [yearOfStudies, setYearOfStudies] = useState<string[]>([]);
-  const [semesters, setSemesters] = useState<string[]>([]);
-  const [name, setName] = useState('');
-  const [examDates, setExamDates] = useState<Record<number, string>>({});
-  const [selectedSubjects, setSelectedSubjects] = useState<Set<number>>(
-    new Set(),
-  );
-  const [editingExamId, setEditingExamId] = useState<number | null>(null);
-  const [creationOpen, setCreationOpen] = useState(false);
-  const [creationStep, setCreationStep] = useState(1);
   const [loading, setLoading] = useState(true);
-  const [loadingMappings, setLoadingMappings] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
@@ -298,196 +154,6 @@ export default function InternalExamsPage() {
   useEffect(() => {
     if (canRead) void load();
   }, [canRead, load]);
-
-  useEffect(() => {
-    if (!regulationId) {
-      setMappings([]);
-      setCollegeIds([]);
-      setCourseIds([]);
-      setBranchIds([]);
-      setBatches([]);
-      setYearOfStudies([]);
-      setSemesters([]);
-      return;
-    }
-    let cancelled = false;
-    setLoadingMappings(true);
-    setError('');
-    api
-      .getInternalExamSubjectMappings(Number(regulationId))
-      .then((entries) => {
-        if (!cancelled) setMappings(entries);
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setMappings([]);
-          setError(
-            err instanceof ApiError
-              ? err.message
-              : 'Failed to load mapped subjects.',
-          );
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingMappings(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [regulationId]);
-
-  const scopes = useMemo(() => groupMappings(mappings), [mappings]);
-  const courseScoped = useMemo(
-    () =>
-      scopes.filter((scope) => collegeIds.includes(String(scope.collegeId))),
-    [collegeIds, scopes],
-  );
-  const branchScoped = useMemo(
-    () =>
-      courseScoped.filter((scope) =>
-        courseIds.includes(String(scope.courseId)),
-      ),
-    [courseIds, courseScoped],
-  );
-  const batchScoped = useMemo(
-    () =>
-      branchScoped.filter((scope) =>
-        branchIds.includes(String(scope.branchId)),
-      ),
-    [branchIds, branchScoped],
-  );
-  const yearScoped = useMemo(
-    () => batchScoped.filter((scope) => batches.includes(scope.batch)),
-    [batches, batchScoped],
-  );
-  const semesterScoped = useMemo(
-    () =>
-      yearScoped.filter((scope) =>
-        yearOfStudies.includes(String(scope.yearOfStudy)),
-      ),
-    [yearOfStudies, yearScoped],
-  );
-  const collegeOptions = useMemo(
-    () => {
-      let opts = [...new Map(
-        scopes.map((scope) => [
-          String(scope.collegeId),
-          { value: String(scope.collegeId), label: scope.college },
-        ]),
-      ).values()];
-      if (!user?.isSuperAdmin && Array.isArray(user?.collegeIds) && user.collegeIds.length > 0) {
-        const allowed = new Set(user.collegeIds.map(String));
-        opts = opts.filter((o) => allowed.has(o.value));
-      }
-      return opts;
-    },
-    [scopes, user],
-  );
-  const courseOptions = useMemo(
-    () => {
-      let opts = [...new Map(
-        courseScoped.map((scope) => [
-          String(scope.courseId),
-          { value: String(scope.courseId), label: scope.course },
-        ]),
-      ).values()];
-      if (!user?.isSuperAdmin && Array.isArray(user?.courseIds) && user.courseIds.length > 0) {
-        const allowed = new Set(user.courseIds.map(String));
-        opts = opts.filter((o) => allowed.has(o.value));
-      }
-      return opts;
-    },
-    [courseScoped, user],
-  );
-  const branchOptions = useMemo(
-    () => {
-      let opts = [...new Map(
-        branchScoped.map((scope) => [
-          String(scope.branchId),
-          { value: String(scope.branchId), label: scope.branch },
-        ]),
-      ).values()];
-      if (!user?.isSuperAdmin && Array.isArray(user?.branchIds) && user.branchIds.length > 0) {
-        const allowed = new Set(user.branchIds.map(String));
-        opts = opts.filter((o) => allowed.has(o.value));
-      }
-      return opts;
-    },
-    [branchScoped, user],
-  );
-
-  useEffect(() => {
-    if (creationOpen && collegeOptions.length === 1 && collegeIds.length === 0) {
-      setCollegeIds([collegeOptions[0].value]);
-    }
-  }, [creationOpen, collegeOptions, collegeIds.length]);
-
-  useEffect(() => {
-    if (creationOpen && courseOptions.length === 1 && courseIds.length === 0) {
-      setCourseIds([courseOptions[0].value]);
-    }
-  }, [creationOpen, courseOptions, courseIds.length]);
-
-  useEffect(() => {
-    if (creationOpen && branchOptions.length === 1 && branchIds.length === 0) {
-      setBranchIds([branchOptions[0].value]);
-    }
-  }, [creationOpen, branchOptions, branchIds.length]);
-
-  const batchOptions = useMemo(
-    () =>
-      [...new Set(batchScoped.map((scope) => scope.batch))]
-        .sort()
-        .map((value) => ({ value, label: value })),
-    [batchScoped],
-  );
-  const yearOptions = useMemo(
-    () =>
-      [...new Set(yearScoped.map((scope) => scope.yearOfStudy))]
-        .sort((a, b) => a - b)
-        .map((value) => ({ value: String(value), label: `Year ${value}` })),
-    [yearScoped],
-  );
-  const semesterOptions = useMemo(
-    () =>
-      [...new Set(semesterScoped.map((scope) => scope.semester))]
-        .sort((a, b) => a - b)
-        .map((value) => ({ value: String(value), label: `Semester ${value}` })),
-    [semesterScoped],
-  );
-  const selectedScopes = useMemo(
-    () =>
-      scopes.filter(
-        (scope) =>
-          collegeIds.includes(String(scope.collegeId)) &&
-          courseIds.includes(String(scope.courseId)) &&
-          branchIds.includes(String(scope.branchId)) &&
-          batches.includes(scope.batch) &&
-          yearOfStudies.includes(String(scope.yearOfStudy)) &&
-          semesters.includes(String(scope.semester)),
-      ),
-    [
-      batches,
-      branchIds,
-      collegeIds,
-      courseIds,
-      scopes,
-      semesters,
-      yearOfStudies,
-    ],
-  );
-  const selectedMappings = useMemo(
-    () => selectedScopes.flatMap((scope) => scope.mappings),
-    [selectedScopes],
-  );
-  const subjects = useMemo(() => {
-    if (selectedScopes.length === 0) return [];
-    const unique = new Map<number, SubjectMappingEntry['subject']>();
-    selectedMappings.forEach((mapping) => {
-      if (mapping.subject) unique.set(mapping.subjectId, mapping.subject);
-    });
-    return [...unique.values()].sort((a, b) => a.code.localeCompare(b.code));
-  }, [selectedScopes.length, selectedMappings]);
 
   const listScopeRows = useMemo(
     () =>
@@ -521,6 +187,7 @@ export default function InternalExamsPage() {
     },
     [listScopeRows, user],
   );
+
   const listCourses = useMemo(
     () => {
       let list = [...new Set(
@@ -536,6 +203,7 @@ export default function InternalExamsPage() {
     },
     [listCollege, listScopeRows, user],
   );
+
   const listBranches = useMemo(
     () => {
       let list = [...new Set(
@@ -579,6 +247,7 @@ export default function InternalExamsPage() {
       setListBranch(listBranches[0]);
     }
   }, [user, listBranches, listBranch]);
+
   const listYears = useMemo(
     () =>
       [...new Set(
@@ -593,6 +262,7 @@ export default function InternalExamsPage() {
       )].sort((a, b) => a - b),
     [listBranch, listCollege, listCourse, listScopeRows],
   );
+
   const listSemesters = useMemo(
     () =>
       [...new Set(
@@ -608,6 +278,7 @@ export default function InternalExamsPage() {
       )].sort((a, b) => a - b),
     [listBranch, listCollege, listCourse, listScopeRows, listYear],
   );
+
   const filteredExams = useMemo(
     () =>
       exams.filter((exam) => {
@@ -649,337 +320,6 @@ export default function InternalExamsPage() {
     const start = (currentPage - 1) * pageSize;
     return filteredExams.slice(start, start + pageSize);
   }, [filteredExams, currentPage, pageSize]);
-
-  function changeRegulation(value: string) {
-    setRegulationId(value);
-    setCollegeIds([]);
-    setCourseIds([]);
-    setBranchIds([]);
-    setBatches([]);
-    setYearOfStudies([]);
-    setSemesters([]);
-    setSelectedSubjects(new Set());
-    setExamDates({});
-    setSuccess('');
-  }
-
-  function changeCollege(values: string[]) {
-    setCollegeIds(values);
-    setCourseIds([]);
-    setBranchIds([]);
-    setBatches([]);
-    setYearOfStudies([]);
-    setSemesters([]);
-    setSelectedSubjects(new Set());
-    setExamDates({});
-  }
-
-  function changeCourse(values: string[]) {
-    setCourseIds(values);
-    setBranchIds([]);
-    setBatches([]);
-    setYearOfStudies([]);
-    setSemesters([]);
-    setSelectedSubjects(new Set());
-    setExamDates({});
-  }
-
-  function changeBranch(values: string[]) {
-    setBranchIds(values);
-    setBatches([]);
-    setYearOfStudies([]);
-    setSemesters([]);
-    setSelectedSubjects(new Set());
-    setExamDates({});
-  }
-
-  function changeBatch(values: string[]) {
-    setBatches(values);
-    setYearOfStudies([]);
-    setSemesters([]);
-    setSelectedSubjects(new Set());
-    setExamDates({});
-  }
-
-  function changeYear(values: string[]) {
-    setYearOfStudies(values);
-    setSemesters([]);
-    setSelectedSubjects(new Set());
-    setExamDates({});
-  }
-
-  function changeSemester(values: string[]) {
-    setSemesters(values);
-    setSelectedSubjects(new Set());
-    setExamDates({});
-  }
-
-  function toggleSubject(subjectId: number, checked: boolean) {
-    setSelectedSubjects((previous) => {
-      const next = new Set(previous);
-      if (checked) next.add(subjectId);
-      else next.delete(subjectId);
-      return next;
-    });
-  }
-
-  function closeCreation() {
-    setCreationOpen(false);
-    setCreationStep(1);
-    setEditingExamId(null);
-    setRegulationId('');
-    setCollegeIds([]);
-    setCourseIds([]);
-    setBranchIds([]);
-    setBatches([]);
-    setYearOfStudies([]);
-    setSemesters([]);
-    setName('');
-    setSelectedSubjects(new Set());
-    setExamDates({});
-    setError('');
-  }
-
-  async function openEdit(exam: Exam) {
-    setSavingAction(true);
-    setError('');
-    try {
-      const entries = await api.getInternalExamSubjectMappings(exam.regulationId);
-      const availableScopes = groupMappings(entries);
-      const matchingScopes = availableScopes.filter((scope) =>
-        exam.scopes?.some(
-          (savedScope) =>
-            savedScope.college === scope.college &&
-            savedScope.course === scope.course &&
-            savedScope.branch === scope.branch &&
-            savedScope.batch === scope.batch &&
-            Number(savedScope.yearOfStudy) === scope.yearOfStudy &&
-            Number(savedScope.semester) === scope.semester,
-        ),
-      );
-      if (matchingScopes.length === 0) {
-        throw new Error('The saved academic scopes could not be matched to current subject mappings.');
-      }
-
-      setMappings(entries);
-      setRegulationId(String(exam.regulationId));
-      setCollegeIds([
-        ...new Set(matchingScopes.map((scope) => String(scope.collegeId))),
-      ]);
-      setCourseIds([
-        ...new Set(matchingScopes.map((scope) => String(scope.courseId))),
-      ]);
-      setBranchIds([
-        ...new Set(matchingScopes.map((scope) => String(scope.branchId))),
-      ]);
-      setBatches([...new Set(matchingScopes.map((scope) => scope.batch))]);
-      setYearOfStudies([
-        ...new Set(matchingScopes.map((scope) => String(scope.yearOfStudy))),
-      ]);
-      setSemesters([
-        ...new Set(matchingScopes.map((scope) => String(scope.semester))),
-      ]);
-      setName(exam.name);
-      setSelectedSubjects(
-        new Set(
-          (exam.examSubjects ?? []).map((subject) => subject.subjectId),
-        ),
-      );
-      setExamDates(
-        Object.fromEntries(
-          (exam.examSubjects ?? [])
-            .filter((subject) => subject.examDate)
-            .map((subject) => [
-              subject.subjectId,
-              String(subject.examDate).slice(0, 10),
-            ]),
-        ),
-      );
-      setEditingExamId(exam.id);
-      setCreationStep(1);
-      setCreationOpen(true);
-    } catch (err) {
-      setError(
-        err instanceof ApiError || err instanceof Error
-          ? err.message
-          : 'Failed to load the internal examination for editing.',
-      );
-    } finally {
-      setSavingAction(false);
-    }
-  }
-
-  function continueCreation() {
-    setError('');
-    if (creationStep === 1) {
-      if (!name.trim()) {
-        setError('Enter an internal examination notification name.');
-        return;
-      }
-      if (!regulationId || selectedScopes.length === 0) {
-        setError('Select a regulation and at least one complete academic scope.');
-        return;
-      }
-    }
-    if (creationStep === 2 && selectedSubjects.size === 0) {
-      setError('Select at least one subject.');
-      return;
-    }
-    if (
-      creationStep === 2 &&
-      selectedScopes.some(
-        (scope) =>
-          !scope.mappings.some((mapping) =>
-            selectedSubjects.has(mapping.subjectId),
-          ),
-      )
-    ) {
-      setError('Select at least one mapped subject for every selected academic scope.');
-      return;
-    }
-    if (
-      creationStep === 3 &&
-      [...selectedSubjects].some((subjectId) => !examDates[subjectId])
-    ) {
-      setError('Set an examination date for every selected subject.');
-      return;
-    }
-    setCreationStep((step) => Math.min(step + 1, creationSteps.length));
-  }
-
-  async function createNotification() {
-    if (!selectedScopes.length || !regulationId) {
-      setError('Select a regulation and at least one complete academic scope.');
-      return;
-    }
-    if (!name.trim()) {
-      setError('Enter an internal examination notification name.');
-      return;
-    }
-    if (selectedSubjects.size === 0) {
-      setError('Select at least one subject.');
-      return;
-    }
-    const missingDate = [...selectedSubjects].some(
-      (subjectId) => !examDates[subjectId],
-    );
-    if (missingDate) {
-      setError('Set an examination date for every selected subject.');
-      return;
-    }
-
-    const chosenMappings = selectedMappings.filter((mapping) =>
-      selectedSubjects.has(mapping.subjectId),
-    );
-    if (
-      selectedScopes.some(
-        (scope) =>
-          !scope.mappings.some((mapping) =>
-            selectedSubjects.has(mapping.subjectId),
-          ),
-      )
-    ) {
-      setError('Select at least one mapped subject for every selected academic scope.');
-      return;
-    }
-    const subjectsByScope = new Map<
-      string,
-      CreateExamInput['subjects'][number]
-    >();
-    chosenMappings.forEach((mapping) => {
-      const mappedSections =
-        mapping.sectionMode === 'selected' && mapping.sections?.length
-          ? mapping.sections
-          : [null];
-      mappedSections.forEach((section) => {
-        const key = `${mapping.branchName}|${section ?? ''}|${mapping.subjectId}`;
-        subjectsByScope.set(key, {
-          subjectId: mapping.subjectId,
-          branch: mapping.branchName,
-          ...(section ? { section } : {}),
-          fee: 0,
-          examDate: examDates[mapping.subjectId],
-        });
-      });
-    });
-    const subjects = [...subjectsByScope.values()];
-    const dates = subjects
-      .map((subject) => subject.examDate)
-      .filter((d): d is string => Boolean(d))
-      .sort();
-    const uniqueBy = <T,>(values: T[]) => [...new Set(values)];
-    const payload: CreateExamInput = {
-      name: name.trim(),
-      examCategory: 'INTERNAL',
-      type: 'regular',
-      types: ['regular'],
-      regulationId: Number(regulationId),
-      college: uniqueBy(selectedScopes.map((scope) => scope.college))
-        .join(', ')
-        .slice(0, 150),
-      course: uniqueBy(selectedScopes.map((scope) => scope.course)).join(', '),
-      courses: uniqueBy(selectedScopes.map((scope) => scope.course)),
-      batch: uniqueBy(selectedScopes.map((scope) => scope.batch)).join(', '),
-      batches: uniqueBy(selectedScopes.map((scope) => scope.batch)),
-      yearOfStudy: selectedScopes[0].yearOfStudy,
-      yearOfStudies: uniqueBy(selectedScopes.map((scope) => scope.yearOfStudy)),
-      semester: selectedScopes[0].semester,
-      semesters: uniqueBy(selectedScopes.map((scope) => scope.semester)),
-      scopes: selectedScopes.map((scope) => {
-        const scopeMappings = scope.mappings.filter((mapping) =>
-          selectedSubjects.has(mapping.subjectId),
-        );
-        const sections = uniqueBy(
-          scopeMappings.flatMap((mapping) =>
-            mapping.sectionMode === 'selected' ? mapping.sections ?? [] : [],
-          ),
-        );
-        return {
-          college: scope.college,
-          branch: scope.branch,
-          branchId: scope.branchId,
-          course: scope.course,
-          courseId: scope.courseId,
-          batch: scope.batch,
-          yearOfStudy: scope.yearOfStudy,
-          semester: scope.semester,
-          sections,
-        };
-      }),
-      subjects,
-      examinationStartDate: dates[0] ?? undefined,
-      examinationEndDate: dates[dates.length - 1] ?? undefined,
-    };
-
-    const isEditing = editingExamId !== null;
-    setSaving(true);
-    setError('');
-    setSuccess('');
-    try {
-      if (isEditing && editingExamId !== null) {
-        await api.updateInternalExam(editingExamId, payload);
-      } else {
-        await api.createInternalExam(payload);
-      }
-      closeCreation();
-      setSuccess(
-        isEditing
-          ? 'Internal examination changes saved.'
-          : 'Internal examination notification saved as a draft.',
-      );
-      await load();
-    } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : isEditing
-            ? 'Failed to update the internal examination.'
-            : 'Failed to create the internal examination notification.',
-      );
-    } finally {
-      setSaving(false);
-    }
-  }
 
   async function handleSubmitForApproval(exam: Exam) {
     setSavingAction(true);
@@ -1086,13 +426,7 @@ export default function InternalExamsPage() {
           canWrite ? (
             <Button
               type="button"
-              onClick={() => {
-                closeCreation();
-                setError('');
-                setSuccess('');
-                setCreationStep(1);
-                setCreationOpen(true);
-              }}
+              onClick={() => router.push('/dashboard/internal-exams/new')}
             >
               + New internal examination
             </Button>
@@ -1102,349 +436,6 @@ export default function InternalExamsPage() {
 
       {error ? <Alert tone="danger">{error}</Alert> : null}
       {success ? <Alert tone="success">{success}</Alert> : null}
-
-      {canWrite && creationOpen ? (
-        <Card>
-          <CardHeader
-            title={editingExamId == null ? 'Create internal examination' : 'Edit internal examination'}
-            description={
-              editingExamId == null
-                ? 'Scope → mapped subjects → dates → review.'
-                : 'Update the notification scope, subjects and examination dates.'
-            }
-          />
-          <CardBody className="space-y-5">
-            <ol className="grid grid-cols-2 gap-3 border-b border-[var(--border)] pb-4 sm:grid-cols-4">
-              {creationSteps.map((step, index) => {
-                const stepNumber = index + 1;
-                const active = creationStep === stepNumber;
-                const complete = creationStep > stepNumber;
-                return (
-                  <li
-                    key={step}
-                    aria-current={active ? 'step' : undefined}
-                    className={`flex items-center gap-2 text-sm ${
-                      active || complete
-                        ? 'font-medium text-slate-900'
-                        : 'text-[var(--muted)]'
-                    }`}
-                  >
-                    <span
-                      className={`flex h-7 w-7 items-center justify-center rounded-full text-xs ${
-                        active
-                          ? 'bg-slate-900 text-white'
-                          : complete
-                            ? 'bg-blue-100 text-blue-700'
-                            : 'bg-slate-100 text-slate-500'
-                      }`}
-                    >
-                      {stepNumber}
-                    </span>
-                    {step}
-                  </li>
-                );
-              })}
-            </ol>
-
-            {creationStep === 1 ? (
-              <div className="grid gap-4 md:grid-cols-2">
-                <label className="space-y-1 text-sm md:col-span-2">
-                  <span className="font-medium text-slate-700">
-                    Examination name
-                  </span>
-                  <input
-                    className="w-full rounded-lg border border-[var(--border)] px-3 py-2"
-                    value={name}
-                    onChange={(event) => setName(event.target.value)}
-                    placeholder="e.g. Internal Examination - Semester 1"
-                    maxLength={200}
-                  />
-                </label>
-                <label className="space-y-1 text-sm">
-                  <span className="font-medium text-slate-700">Regulation</span>
-                  <select
-                    className="w-full rounded-lg border border-[var(--border)] bg-white px-3 py-2"
-                    value={regulationId}
-                    onChange={(event) => changeRegulation(event.target.value)}
-                  >
-                    <option value="">Select regulation</option>
-                    {regulations.map((regulation) => (
-                      <option key={regulation.id} value={regulation.id}>
-                        {regulation.code} — {regulation.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 md:col-span-2">
-                  <MultiSelectFilter
-                    label="College"
-                    options={collegeOptions}
-                    values={collegeIds}
-                    onChange={changeCollege}
-                    disabled={!regulationId || loadingMappings}
-                    emptyMessage="Select a regulation to load colleges."
-                  />
-                  <MultiSelectFilter
-                    label="Programme"
-                    options={courseOptions}
-                    values={courseIds}
-                    onChange={changeCourse}
-                    disabled={collegeIds.length === 0 || loadingMappings}
-                    emptyMessage="Select at least one college to load programmes."
-                  />
-                  <MultiSelectFilter
-                    label="Branch"
-                    options={branchOptions}
-                    values={branchIds}
-                    onChange={changeBranch}
-                    disabled={courseIds.length === 0 || loadingMappings}
-                    emptyMessage="Select at least one programme to load branches."
-                  />
-                  <MultiSelectFilter
-                    label="Batch"
-                    options={batchOptions}
-                    values={batches}
-                    onChange={changeBatch}
-                    disabled={branchIds.length === 0 || loadingMappings}
-                    emptyMessage="Select at least one branch to load batches."
-                  />
-                  <MultiSelectFilter
-                    label="Program year"
-                    options={yearOptions}
-                    values={yearOfStudies}
-                    onChange={changeYear}
-                    disabled={batches.length === 0 || loadingMappings}
-                    emptyMessage="Select at least one batch to load program years."
-                  />
-                  <MultiSelectFilter
-                    label="Semester"
-                    options={semesterOptions}
-                    values={semesters}
-                    onChange={changeSemester}
-                    disabled={yearOfStudies.length === 0 || loadingMappings}
-                    emptyMessage="Select at least one program year to load semesters."
-                  />
-                  {regulationId && !loadingMappings && scopes.length === 0 ? (
-                    <p className="text-sm text-[var(--muted)] sm:col-span-2 lg:col-span-3">
-                      No mapped academic scopes exist for this regulation.
-                    </p>
-                  ) : null}
-                </div>
-              </div>
-            ) : null}
-
-            {creationStep === 2 ? (
-              <section className="space-y-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-800">
-                    Select mapped subjects
-                  </h3>
-                  <p className="mt-1 text-sm text-[var(--muted)]">
-                    {selectedScopes.length > 0
-                      ? `${selectedScopes.length} academic scope${selectedScopes.length === 1 ? '' : 's'} selected`
-                      : 'Choose subjects for the selected academic scope.'}
-                  </p>
-                </div>
-                {subjects.length === 0 ? (
-                  <p className="rounded-lg border border-dashed border-[var(--border)] p-4 text-sm text-[var(--muted)]">
-                    No mapped subjects are available for this scope.
-                  </p>
-                ) : (
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {subjects.map((subject) => (
-                      <label
-                        key={subject.id}
-                        className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-white p-3 text-sm"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={selectedSubjects.has(subject.id)}
-                          onChange={(event) =>
-                            toggleSubject(subject.id, event.target.checked)
-                          }
-                        />
-                        <span>
-                          <span className="font-medium">{subject.code}</span>
-                          <span className="ml-2 text-[var(--muted)]">
-                            {subject.name}
-                          </span>
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                )}
-              </section>
-            ) : null}
-
-            {creationStep === 3 ? (
-              <section className="space-y-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-800">
-                    Examination dates
-                  </h3>
-                  <p className="mt-1 text-sm text-[var(--muted)]">
-                    Choose a date for each selected subject.
-                  </p>
-                </div>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {subjects
-                    .filter((subject) => selectedSubjects.has(subject.id))
-                    .map((subject) => (
-                      <label
-                        key={subject.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-white p-3 text-sm"
-                      >
-                        <span>
-                          <span className="font-medium">{subject.code}</span>
-                          <span className="ml-2 text-[var(--muted)]">
-                            {subject.name}
-                          </span>
-                        </span>
-                        <input
-                          type="date"
-                          aria-label={`Exam date for ${subject.code}`}
-                          className="rounded-md border border-[var(--border)] px-2 py-1.5"
-                          value={examDates[subject.id] ?? ''}
-                          onChange={(event) =>
-                            setExamDates((previous) => ({
-                              ...previous,
-                              [subject.id]: event.target.value,
-                            }))
-                          }
-                        />
-                      </label>
-                    ))}
-                </div>
-              </section>
-            ) : null}
-
-            {creationStep === 4 ? (
-              <section className="space-y-4">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-800">
-                    Review internal examination
-                  </h3>
-                  <p className="mt-1 text-sm text-[var(--muted)]">
-                    Confirm the notification details before saving it as a draft.
-                  </p>
-                </div>
-                <dl className="grid gap-3 rounded-lg bg-slate-50 p-4 text-sm sm:grid-cols-2">
-                  <div>
-                    <dt className="text-[var(--muted)]">Examination name</dt>
-                    <dd className="font-medium text-slate-900">{name}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-[var(--muted)]">Regulation</dt>
-                    <dd className="font-medium text-slate-900">
-                      {regulations.find(
-                        (regulation) => String(regulation.id) === regulationId,
-                      )?.code ?? '—'}
-                    </dd>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <dt className="text-[var(--muted)]">Academic scope</dt>
-                    {selectedScopes.length > 0 ? (
-                      <dd className="mt-2 grid gap-2 sm:grid-cols-2">
-                        {groupScopeDisplayRows(selectedScopes).map((scope) => (
-                          <div
-                            key={JSON.stringify(scope)}
-                            className="rounded-lg border border-[var(--border)] bg-white p-3 font-medium text-slate-900"
-                          >
-                            <p>
-                              {scope.college ? `${scope.college} · ` : ''}
-                              {scope.course}
-                            </p>
-                            <p className="mt-1 text-xs font-normal text-slate-700">
-                              {scope.branches.join(' · ')}
-                            </p>
-                            <p className="mt-1 text-xs font-normal text-[var(--muted)]">
-                              {scope.batch} · Y{scope.yearOfStudy} / S{scope.semester}
-                            </p>
-                          </div>
-                        ))}
-                      </dd>
-                    ) : (
-                      <dd className="font-medium text-slate-900">—</dd>
-                    )}
-                  </div>
-                  <div className="sm:col-span-2">
-                    <dt className="mb-1 text-[var(--muted)]">Subjects and dates</dt>
-                    <dd>
-                      <ul className="divide-y divide-slate-200">
-                        {subjects
-                          .filter((subject) => selectedSubjects.has(subject.id))
-                          .map((subject) => (
-                            <li
-                              key={subject.id}
-                              className="flex justify-between gap-3 py-2"
-                            >
-                              <span>
-                                <span className="font-medium">{subject.code}</span>
-                                <span className="ml-2 text-[var(--muted)]">
-                                  {subject.name}
-                                </span>
-                              </span>
-                              <time className="shrink-0 font-medium">
-                                {examDates[subject.id]}
-                              </time>
-                            </li>
-                          ))}
-                      </ul>
-                    </dd>
-                  </div>
-                </dl>
-              </section>
-            ) : null}
-
-            <div className="flex flex-wrap justify-between gap-3 border-t border-[var(--border)] pt-4">
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={closeCreation}
-                disabled={saving}
-              >
-                Cancel
-              </Button>
-              <div className="flex gap-2">
-                {creationStep > 1 ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => {
-                      setError('');
-                      setCreationStep((step) => Math.max(step - 1, 1));
-                    }}
-                    disabled={saving}
-                  >
-                    Back
-                  </Button>
-                ) : null}
-                {creationStep < creationSteps.length ? (
-                  <Button
-                    type="button"
-                    onClick={continueCreation}
-                    disabled={loadingMappings || saving}
-                  >
-                    Next
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    onClick={() => void createNotification()}
-                    disabled={saving}
-                  >
-                    {saving
-                      ? 'Saving…'
-                      : editingExamId == null
-                        ? 'Save draft'
-                        : 'Save changes'}
-                  </Button>
-                )}
-              </div>
-            </div>
-          </CardBody>
-        </Card>
-      ) : null}
 
       <StatusFilter
         items={statusTabs.map((item) => ({
@@ -1699,7 +690,7 @@ export default function InternalExamsPage() {
                               variant="ghost"
                               className="!px-2.5 !py-1.5 text-xs"
                               disabled={savingAction}
-                              onClick={() => void openEdit(exam)}
+                              onClick={() => router.push(`/dashboard/internal-exams/${exam.id}/edit`)}
                             >
                               Edit
                             </Button>

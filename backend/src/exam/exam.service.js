@@ -29,6 +29,19 @@ function isDuplicateHallTicketBreakdown(feeBreakdown) {
     });
 }
 
+function isExamFeeConnected(exam) {
+    if (!exam) return false;
+    if (exam.examCategory === 'INTERNAL') return false;
+    if (typeof exam.instructions === 'string' && exam.instructions.includes('[NO_FEE]')) return false;
+    return Boolean(
+        exam.applicationStartDate ||
+        exam.applicationEndDate ||
+        (exam.packageFee != null && Number(exam.packageFee) > 0) ||
+        (Array.isArray(exam.supplyFeeByCount) && exam.supplyFeeByCount.length > 0) ||
+        (Array.isArray(exam.lateFeeSlabs) && exam.lateFeeSlabs.length > 0)
+    );
+}
+
 class ExamService {
     constructor(examRepo, examSubjectRepo, feeRecordRepo, paymentRepo, examScopeRepo, applicationRepo, subjectResultRepo, subjectsService, regulationsService, sdms, settings, feeManagement) {
         this.examRepo = examRepo;
@@ -537,9 +550,9 @@ class ExamService {
                 .map((x) => x.trim())
                 .filter(Boolean);
 
-            const branchBatches = s.batch ? [s.batch] : (s.batches?.length ? s.batches : finalBatches);
-            const branchYears = s.yearOfStudy ? [Number(s.yearOfStudy)] : (s.yearOfStudies?.length ? s.yearOfStudies.map(Number) : finalYears);
-            const branchSemesters = s.semester ? [Number(s.semester)] : (s.semesters?.length ? s.semesters.map(Number) : finalSemesters);
+            const branchBatches = s.batches?.length ? s.batches : (s.batch ? [s.batch] : finalBatches);
+            const branchYears = s.yearOfStudies?.length ? s.yearOfStudies.map(Number) : (s.yearOfStudy ? [Number(s.yearOfStudy)] : finalYears);
+            const branchSemesters = s.semesters?.length ? s.semesters.map(Number) : (s.semester ? [Number(s.semester)] : finalSemesters);
 
             const courseVal = (s.course ?? (Array.isArray(dto.courses) && dto.courses.length > 0 ? dto.courses.join(', ') : dto.course) ?? '').trim();
 
@@ -635,17 +648,20 @@ class ExamService {
         this.assertSubjectDatesInWindow(subjectFees, dto.examinationStartDate, dto.examinationEndDate);
         const allowsRegular = allowedTypes.includes(ExamType.REGULAR);
         const allowsSupply = allowedTypes.some((t) => this.isCountBasedExamType(t));
-        const packageFees = this.normalizePackageFees(dto.packageFees, uniqueBranches);
-        const packageFee = dto.packageFee != null && dto.packageFee !== ''
+        const hasFee = dto.hasFee !== false && dto.isFeeConnected !== false;
+        const packageFees = hasFee
+            ? this.normalizePackageFees(dto.packageFees, uniqueBranches)
+            : null;
+        const packageFee = hasFee && dto.packageFee != null && dto.packageFee !== ''
             ? Number(dto.packageFee)
             : null;
-        const duplicateHallTicketFeeRaw = dto.duplicateHallTicketFee != null && dto.duplicateHallTicketFee !== ''
+        const duplicateHallTicketFeeRaw = hasFee && dto.duplicateHallTicketFee != null && dto.duplicateHallTicketFee !== ''
             ? Number(dto.duplicateHallTicketFee)
             : null;
         if (duplicateHallTicketFeeRaw != null && (!Number.isFinite(duplicateHallTicketFeeRaw) || duplicateHallTicketFeeRaw < 0)) {
             throw AppError.badRequest('Duplicate hall ticket fee must be a non-negative number');
         }
-        if (examCategory !== 'INTERNAL' && allowsRegular) {
+        if (hasFee && examCategory !== 'INTERNAL' && allowsRegular) {
             const hasDefault = packageFee != null && !Number.isNaN(packageFee) && packageFee >= 0;
             const hasScoped = Array.isArray(packageFees) && packageFees.length > 0;
             if (!hasDefault && !hasScoped) {
@@ -656,11 +672,13 @@ class ExamService {
             ...s,
             subjectId: s.subjectId,
         })), uniqueBranches));
-        const supplyFeeByCount = this.normalizeSupplyFeeByCount(dto.supplyFeeByCount, {
-            required: allowsSupply,
-            requiredLength: allowsSupply ? Math.max(maxSupplyTiers, 1) : undefined,
-        });
-        const supplyFeesByBranch = allowsSupply
+        const supplyFeeByCount = hasFee
+            ? this.normalizeSupplyFeeByCount(dto.supplyFeeByCount, {
+                required: allowsSupply,
+                requiredLength: allowsSupply ? Math.max(maxSupplyTiers, 1) : undefined,
+            })
+            : null;
+        const supplyFeesByBranch = hasFee && allowsSupply
             ? this.normalizeSupplyFeesByBranch(dto.supplyFeesByBranch, uniqueBranches, {
                 defaultLength: supplyFeeByCount?.length,
             })
@@ -689,12 +707,14 @@ class ExamService {
             packageFees,
             supplyFeeByCount,
             supplyFeesByBranch,
-            examinationStartDate: dto.examinationStartDate,
-            examinationEndDate: dto.examinationEndDate,
-            applicationStartDate: dto.applicationStartDate,
-            applicationEndDate: dto.applicationEndDate,
-            lateFeeStartDate: dto.lateFeeStartDate,
-            instructions: dto.instructions,
+            examinationStartDate: dto.examinationStartDate || null,
+            examinationEndDate: dto.examinationEndDate || null,
+            applicationStartDate: hasFee ? (dto.applicationStartDate || null) : null,
+            applicationEndDate: hasFee ? (dto.applicationEndDate || null) : null,
+            lateFeeStartDate: hasFee ? (dto.lateFeeStartDate || null) : null,
+            instructions: hasFee
+                ? (dto.instructions || null)
+                : (dto.instructions ? `${dto.instructions} [NO_FEE]` : '[NO_FEE]'),
             status: dto.submitForApproval
                 ? ExamStatus.PENDING_APPROVAL
                 : ExamStatus.DRAFT,
@@ -703,17 +723,19 @@ class ExamService {
                 subjectId: s.subjectId,
                 branch: s.branch,
                 section: s.section,
-                fee: s.fee,
-                examDate: s.examDate,
-                session: s.session,
-                startTime: s.startTime,
-                endTime: s.endTime,
-                durationMinutes: s.durationMinutes,
+                fee: hasFee ? s.fee : 0,
+                examDate: s.examDate || null,
+                session: s.session || null,
+                startTime: s.startTime || null,
+                endTime: s.endTime || null,
+                durationMinutes: s.durationMinutes || null,
             })),
-            lateFeeSlabs: this.normalizeLateFeeSlabs(dto.lateFeeSlabs ?? []).map((slab) => this.lateFeeSlabRepo.create({ ...slab })),
+            lateFeeSlabs: hasFee ? this.normalizeLateFeeSlabs(dto.lateFeeSlabs ?? []).map((slab) => this.lateFeeSlabRepo.create({ ...slab })) : [],
             scopes: scopeRows.map((row) => this.examScopeRepo.create({ ...row })),
         });
-        return this.examRepo.save(exam);
+        const saved = await this.examRepo.save(exam);
+        saved.hasFee = isExamFeeConnected(saved);
+        return saved;
     }
     async findAll(status, examCategory = 'EXTERNAL', actor) {
         const qb = this.examRepo
@@ -743,7 +765,11 @@ class ExamService {
             }
         }
 
-        return qb.getMany();
+        const exams = await qb.getMany();
+        for (const exam of exams) {
+            exam.hasFee = isExamFeeConnected(exam);
+        }
+        return exams;
     }
     async getInternalNotificationOptions(regulationId, actor) {
         await this.regulationsService.findOne(Number(regulationId), actor);
@@ -773,6 +799,7 @@ class ExamService {
             }
         }
 
+        exam.hasFee = isExamFeeConnected(exam);
         return exam;
     }
     assertExternalExam(exam) {
@@ -878,23 +905,24 @@ class ExamService {
         const scopeBranches = exam.scopes?.length
             ? [...new Set(exam.scopes.map((s) => s.branch))]
             : [exam.branch];
+        const hasFee = (dto.hasFee !== undefined ? dto.hasFee : isExamFeeConnected(exam)) !== false;
         const nextPackageFees = dto.packageFees !== undefined
-            ? this.normalizePackageFees(dto.packageFees, scopeBranches)
+            ? (hasFee ? this.normalizePackageFees(dto.packageFees, scopeBranches) : null)
             : exam.packageFees;
         const nextPackageFee = dto.packageFee !== undefined
-            ? (dto.packageFee != null && dto.packageFee !== ''
+            ? (hasFee && dto.packageFee != null && dto.packageFee !== ''
                 ? Number(dto.packageFee)
                 : null)
             : exam.packageFee;
         const nextDuplicateHallTicketFee = dto.duplicateHallTicketFee !== undefined
-            ? (dto.duplicateHallTicketFee != null && dto.duplicateHallTicketFee !== ''
+            ? (hasFee && dto.duplicateHallTicketFee != null && dto.duplicateHallTicketFee !== ''
                 ? Number(dto.duplicateHallTicketFee)
                 : null)
             : exam.duplicateHallTicketFee;
         if (nextDuplicateHallTicketFee != null && (!Number.isFinite(Number(nextDuplicateHallTicketFee)) || Number(nextDuplicateHallTicketFee) < 0)) {
             throw AppError.badRequest('Duplicate hall ticket fee must be a non-negative number');
         }
-        if (nextAllowed.includes(ExamType.REGULAR)) {
+        if (hasFee && nextAllowed.includes(ExamType.REGULAR)) {
             const hasDefault = nextPackageFee != null &&
                 !Number.isNaN(Number(nextPackageFee)) &&
                 Number(nextPackageFee) >= 0;
@@ -906,9 +934,9 @@ class ExamService {
         let nextSupplyFeeByCount = exam.supplyFeeByCount;
         let nextSupplyFeesByBranch = exam.supplyFeesByBranch;
         const allowsSupply = nextAllowed.some((t) => this.isCountBasedExamType(t));
-        if (dto.supplyFeeByCount !== undefined ||
+        if (hasFee && (dto.supplyFeeByCount !== undefined ||
             dto.supplyFeesByBranch !== undefined ||
-            allowsSupply) {
+            allowsSupply)) {
             const maxSupplyTiers = this.supplyTierCountFromMaxPapers(this.maxSubjectCountAcrossBranches(exam.examSubjects, scopeBranches));
             nextSupplyFeeByCount = this.normalizeSupplyFeeByCount(dto.supplyFeeByCount !== undefined
                 ? dto.supplyFeeByCount
@@ -922,7 +950,7 @@ class ExamService {
                 defaultLength: nextSupplyFeeByCount?.length,
             });
         }
-        if (!allowsSupply) {
+        if (!hasFee || !allowsSupply) {
             nextSupplyFeeByCount = null;
             nextSupplyFeesByBranch = null;
         }
@@ -955,6 +983,7 @@ class ExamService {
                     : exam.status,
         });
         const savedExam = await this.examRepo.save(exam);
+        savedExam.hasFee = isExamFeeConnected(savedExam);
         if (savedExam.status === ExamStatus.PUBLISHED) {
             try {
                 const fullExam = await this.findOne(id);
@@ -1734,7 +1763,7 @@ class ExamService {
             order: { createdAt: 'DESC' },
         });
         const inScope = exams.filter((e) =>
-            e.examCategory !== 'INTERNAL' && this.studentMatchesExam(e, student),
+            e.examCategory !== 'INTERNAL' && isExamFeeConnected(e) && this.studentMatchesExam(e, student),
         );
         const roll = this.resolveRoll(student);
         await this.syncTransactionsWithFeeManagement({ studentRollNumber: roll }).catch(() => undefined);
@@ -1792,8 +1821,8 @@ class ExamService {
     async getPublishedExamForStudent(examId, studentId) {
         const student = await this.loadStudentForEnrollment(studentId);
         const exam = await this.findOne(examId);
-        if (exam.examCategory === 'INTERNAL') {
-            throw AppError.badRequest('Internal examinations do not accept student applications');
+        if (exam.examCategory === 'INTERNAL' || !isExamFeeConnected(exam)) {
+            throw AppError.badRequest('This examination does not accept student applications');
         }
         if (exam.status !== ExamStatus.PUBLISHED) {
             throw AppError.badRequest('Examination is not published');

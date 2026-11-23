@@ -16,6 +16,7 @@ import { LoadingBlock } from '@/components/ui/Spinner';
 import { StatusFilter as StatusFilterBar } from '@/components/ui/SoftSearch';
 import { Pagination } from '@/components/ui/Pagination';
 import { ExamDatesEditor } from '@/components/exams/ExamDatesEditor';
+import { CreateExternalExamNotification } from '@/components/exams/CreateExternalExamNotification';
 import { getStoredUser } from '@/lib/auth';
 import { can } from '@/lib/permissions';
 import { downloadTimetableNotificationPdf } from '@/lib/printExamNotificationPdf';
@@ -76,6 +77,7 @@ export default function ExamDatesPage() {
 
   // Currently editing exam (inline page mode)
   const [editingExam, setEditingExam] = useState<Exam | null>(null);
+  const [creating, setCreating] = useState(false);
 
   // Pagination state
   const [currentPage, setCurrentPage] = useState(1);
@@ -271,11 +273,25 @@ export default function ExamDatesPage() {
     );
   }
 
+  // If creating an external exam notification directly (without fee connection)
+  if (creating) {
+    return (
+      <CreateExternalExamNotification
+        regulations={regulations}
+        onSuccess={async () => {
+          await loadData();
+          setCreating(false);
+        }}
+        onCancel={() => setCreating(false)}
+      />
+    );
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="External Exam Dates Notifications"
-        description="Schedule and manage subject timetables, examination windows, and sessions for external fee notifications."
+        description="Schedule and manage subject timetables, examination windows, and sessions for external examinations."
         action={
           <div className="flex flex-wrap items-center gap-2.5">
             <Button
@@ -297,6 +313,27 @@ export default function ExamDatesPage() {
               </svg>
               External Fee Notifications
             </Button>
+            {canEdit && (
+              <Button
+                variant="primary"
+                onClick={() => setCreating(true)}
+              >
+                <svg
+                  className="mr-1 h-4 w-4"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M12 4.5v15m7.5-7.5h-15"
+                  />
+                </svg>
+                Create Exam Notification
+              </Button>
+            )}
           </div>
         }
       />
@@ -507,7 +544,7 @@ export default function ExamDatesPage() {
                 No external examinations matching your filters
               </p>
               <p className="mt-1 text-xs text-[var(--muted)]">
-                Create an external fee notification first, then schedule dates here.
+                Create an external fee notification or create a direct external exam notification above to schedule dates.
               </p>
             </div>
           ) : (
@@ -516,7 +553,7 @@ export default function ExamDatesPage() {
                 <thead>
                   <tr className="border-b border-[var(--border)] bg-slate-50/80">
                     <th className="px-5 py-3.5 font-semibold text-slate-600">
-                      Fee Notification Name
+                      Notification Name
                     </th>
                     <th className="px-5 py-3.5 font-semibold text-slate-600">
                       Scope
@@ -528,7 +565,7 @@ export default function ExamDatesPage() {
                       Timetable Status
                     </th>
                     <th className="px-5 py-3.5 font-semibold text-slate-600">
-                      Fee Status
+                      Status
                     </th>
                     <th className="px-5 py-3.5 text-right font-semibold text-slate-600">
                       Actions
@@ -550,10 +587,21 @@ export default function ExamDatesPage() {
                         className="transition hover:bg-slate-50/60"
                       >
                         <td className="px-5 py-4">
-                          <p className="font-semibold text-slate-900">
-                            {exam.name}
-                          </p>
-                          <p className="text-xs text-[var(--muted)]">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="font-semibold text-slate-900">
+                              {exam.name}
+                            </p>
+                            {exam.hasFee === false ? (
+                              <span className="inline-flex items-center rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-600/20">
+                                Direct (No Fee)
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-inset ring-slate-500/10">
+                                Fee-Linked
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-[var(--muted)] mt-0.5">
                             Reg: {regulations.find((r) => r.id === exam.regulationId)?.code ?? `#${exam.regulationId}`} ·{' '}
                             {(exam.allowedTypes ?? [exam.type])
                               .map((t) => t.replace(/_/g, ' '))
@@ -577,9 +625,15 @@ export default function ExamDatesPage() {
                               <p className="font-medium text-slate-900">
                                 {fmtDate(exam.examinationStartDate)} → {fmtDate(exam.examinationEndDate)}
                               </p>
-                              <p className="text-[11px] text-[var(--muted)]">
-                                App: {fmtDate(exam.applicationStartDate)} → {fmtDate(exam.applicationEndDate)}
-                              </p>
+                              {exam.hasFee !== false && exam.applicationStartDate ? (
+                                <p className="text-[11px] text-[var(--muted)]">
+                                  App: {fmtDate(exam.applicationStartDate)} → {fmtDate(exam.applicationEndDate)}
+                                </p>
+                              ) : (
+                                <p className="text-[11px] text-indigo-600">
+                                  Direct (No application fee)
+                                </p>
+                              )}
                             </div>
                           ) : (
                             <span className="inline-flex items-center text-xs text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md font-medium">
