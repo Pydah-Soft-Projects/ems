@@ -26,11 +26,13 @@ import type {
   EvaluationCycle,
   CycleAggregationConfig,
   FlatPoolItem,
+  CustomFormulaVariable,
   EvaluationStructureConfig,
 } from '@/types/regulation-internals';
 import {
   DEFAULT_GRADING_SCALE,
   UGC_GRADING_SCALE,
+  DEFAULT_CUSTOM_VARIABLES,
 } from '@/types/regulation-internals';
 
 const CALCULATION_METHODS: { value: CalculationMethod; label: string; description: string }[] = [
@@ -182,6 +184,131 @@ export function generateFormulaPreview(configOrComponents: any, maxInternal: num
   return `Total Internal (${maxInternal}M) = ${parts.join(' + ')}`;
 }
 
+export interface FormulaValidationResult {
+  valid: boolean;
+  error?: string;
+  sampleResult?: number;
+  detectedVariables: string[];
+  unusedVariables: string[];
+  unknownTokens: string[];
+}
+
+export function validateFormulaExpression(
+  expr: string,
+  variables: CustomFormulaVariable[] = [],
+  inputs?: Record<string, number>
+): FormulaValidationResult {
+  const allCodes = variables.map((v) => v.code.toUpperCase());
+  if (!expr || !expr.trim()) {
+    return { valid: false, error: 'Formula expression cannot be empty', detectedVariables: [], unusedVariables: allCodes, unknownTokens: [] };
+  }
+
+  const trimmed = expr.trim();
+
+  // 1. Parentheses Balance Check
+  let depth = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i] === '(') depth++;
+    else if (trimmed[i] === ')') {
+      depth--;
+      if (depth < 0) {
+        return { valid: false, error: "Unexpected closing parenthesis ')' without matching '('", detectedVariables: [], unusedVariables: allCodes, unknownTokens: [] };
+      }
+    }
+  }
+  if (depth > 0) {
+    return { valid: false, error: `Missing ${depth} closing parenthesis ')'`, detectedVariables: [], unusedVariables: allCodes, unknownTokens: [] };
+  }
+
+  // 2. Character Whitelist Check
+  if (/[^a-zA-Z0-9_+\-*\/%(),.\s]/.test(trimmed)) {
+    return { valid: false, error: 'Expression contains disallowed characters or symbols', detectedVariables: [], unusedVariables: allCodes, unknownTokens: [] };
+  }
+
+  // 3. Extract Identifiers and Check Against Allowed Functions & Variables
+  const builtins = [
+    'MAX', 'MIN', 'AVG', 'AVERAGE', 'SUM', 'ROUND', 'CEIL', 'FLOOR', 'ABS', 'SQRT',
+    'max', 'min', 'avg', 'average', 'sum', 'round', 'ceil', 'floor', 'abs', 'sqrt',
+  ];
+  const allowed = new Set([
+    ...builtins,
+    ...allCodes,
+    ...allCodes.map((k) => k.toLowerCase()),
+  ]);
+
+  const tokens = trimmed.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) || [];
+  const unknownTokens: string[] = [];
+  const detectedVariablesSet = new Set<string>();
+
+  for (const t of tokens) {
+    const upper = t.toUpperCase();
+    if (allCodes.includes(upper)) {
+      detectedVariablesSet.add(upper);
+    } else if (!allowed.has(t)) {
+      if (!unknownTokens.includes(t)) unknownTokens.push(t);
+    }
+  }
+  const detectedVariables = Array.from(detectedVariablesSet);
+  const unusedVariables = allCodes.filter((c) => !detectedVariablesSet.has(c));
+
+  if (unknownTokens.length > 0) {
+    return {
+      valid: false,
+      error: `Unknown variable(s): '${unknownTokens.join("', '")}'. Please define in the variables list or check spelling.`,
+      detectedVariables,
+      unusedVariables,
+      unknownTokens,
+    };
+  }
+
+  // 4. Safe Dry-Run Evaluation Test
+  try {
+    const varArgNames: string[] = [];
+    const varArgVals: number[] = [];
+    const seenArg = new Set<string>();
+    for (const v of variables) {
+      const val =
+        inputs && inputs[v.code] !== undefined
+          ? Number(inputs[v.code])
+          : Number(v.maxMarks ?? 10) * 0.8;
+      for (const variant of [v.code, v.code.toUpperCase(), v.code.toLowerCase()]) {
+        if (!seenArg.has(variant)) {
+          seenArg.add(variant);
+          varArgNames.push(variant);
+          varArgVals.push(val);
+        }
+      }
+    }
+    const fnArgs = [
+      'MAX', 'MIN', 'AVG', 'AVERAGE', 'SUM', 'ROUND', 'CEIL', 'FLOOR', 'ABS', 'SQRT',
+      'max', 'min', 'avg', 'average', 'sum', 'round', 'ceil', 'floor', 'abs', 'sqrt',
+      ...varArgNames,
+    ];
+    const fnVals = [
+      Math.max, Math.min,
+      (...n: number[]) => (n.length ? n.reduce((a, b) => a + b, 0) / n.length : 0),
+      (...n: number[]) => (n.length ? n.reduce((a, b) => a + b, 0) / n.length : 0),
+      (...n: number[]) => n.reduce((a, b) => a + b, 0),
+      Math.round, Math.ceil, Math.floor, Math.abs, Math.sqrt,
+      Math.max, Math.min,
+      (...n: number[]) => (n.length ? n.reduce((a, b) => a + b, 0) / n.length : 0),
+      (...n: number[]) => (n.length ? n.reduce((a, b) => a + b, 0) / n.length : 0),
+      (...n: number[]) => n.reduce((a, b) => a + b, 0),
+      Math.round, Math.ceil, Math.floor, Math.abs, Math.sqrt,
+      ...varArgVals,
+    ];
+
+    const fn = new Function(...fnArgs, 'return (' + trimmed + ');');
+    const res = fn(...fnVals);
+    if (typeof res !== 'number' || isNaN(res) || !isFinite(res)) {
+      return { valid: false, error: 'Formula did not evaluate to a finite number', detectedVariables, unusedVariables, unknownTokens: [] };
+    }
+    return { valid: true, sampleResult: Number(res.toFixed(2)), detectedVariables, unusedVariables, unknownTokens: [] };
+  } catch (err: any) {
+    return { valid: false, error: `Syntax Error: ${err.message}`, detectedVariables, unusedVariables, unknownTokens: [] };
+  }
+}
+
 export default function RegulationMarksPage() {
   const toast = useToast();
   const [activeMainTab, setActiveMainTab] = useState<'schemes' | 'formula-builder' | 'history'>('schemes');
@@ -261,6 +388,27 @@ export default function RegulationMarksPage() {
   const [formulaCustomExpression, setFormulaCustomExpression] = useState<string>(
     '0.8 * MAX((MID1 + ASGN1)/2, (MID2 + ASGN2)/2) + 0.2 * MIN((MID1 + ASGN1)/2, (MID2 + ASGN2)/2)'
   );
+  // Custom Variables for Custom Math Formula (Dynamic user-created tokens)
+  const [formulaCustomVariables, setFormulaCustomVariables] = useState<CustomFormulaVariable[]>(DEFAULT_CUSTOM_VARIABLES);
+  const [formulaCustomInputs, setFormulaCustomInputs] = useState<Record<string, string>>({
+    MID1: '25',
+    ASGN1: '8',
+    MID2: '20',
+    ASGN2: '7',
+    PROJ: '18',
+  });
+  const [isAddingCustomVar, setIsAddingCustomVar] = useState(false);
+  const [newVarCode, setNewVarCode] = useState('');
+  const [newVarName, setNewVarName] = useState('');
+  const [newVarMaxMarks, setNewVarMaxMarks] = useState('20');
+  const [newVarDesc, setNewVarDesc] = useState('');
+
+  // Real-time formula syntax & token validation
+  const formulaValidation = useMemo(
+    () => validateFormulaExpression(formulaCustomExpression, formulaCustomVariables),
+    [formulaCustomExpression, formulaCustomVariables]
+  );
+
   // Playground live candidate test inputs for Cycles & Flat Pool
   const [formulaCycleInputs, setFormulaCycleInputs] = useState<Record<string, Record<string, string>>>({
     'cycle-1': { 'c1-mid': '26', 'c1-asgn': '8' },
@@ -829,6 +977,64 @@ export default function RegulationMarksPage() {
     setFormulaTargetCourseId(courseId ? String(courseId) : '');
     setFormulaTargetYear(year ? String(year) : '');
     setFormulaSelectedYears(year ? [year] : []);
+
+    // Load existing settings if available for this scope
+    let s: RegulationInternalSetting | null = null;
+    if (regCode === 'GLOBAL_DEFAULT') {
+      s = data?.globalDefault || null;
+    } else {
+      const reg = data?.regulations.find((r) => r.regulationCode === regCode);
+      if (reg) {
+        if (courseId) {
+          const course = reg.courses?.find((c) => c.courseId === courseId);
+          if (course) {
+            if (year) {
+              const yr = course.years?.find((y) => y.yearOfStudy === year);
+              s = yr?.setting || null;
+            } else {
+              s = course.courseSetting || null;
+            }
+          }
+        }
+        if (!s) {
+          s = reg;
+        }
+      }
+    }
+
+    if (s) {
+      if (s.maxInternalMarks) setFormulaMaxInternal(String(s.maxInternalMarks));
+      if (s.minPassPercentage) setFormulaMinPassPct(String(s.minPassPercentage));
+      if (s.maxExternalMarks) setFormulaMaxExternal(String(s.maxExternalMarks));
+      if (s.minExternalPassMarks) setFormulaMinPassExternal(String(s.minExternalPassMarks));
+      if (s.minExternalPassPercentage) setFormulaMinPassExternalPct(String(s.minExternalPassPercentage));
+      if (s.maxTotalMarks) setFormulaMaxTotal(String(s.maxTotalMarks));
+      if (s.passStrategy) setFormulaPassStrategy(s.passStrategy as any);
+      if (s.requireExternalPass !== undefined) setFormulaRequireExternalPass(s.requireExternalPass);
+
+      const ec: any = s.evaluationComponents;
+      if (ec && typeof ec === 'object') {
+        if (ec.architecture === 'CUSTOM_EXPRESSION') {
+          setFormulaArchitecture('CUSTOM_EXPRESSION');
+          if (ec.customExpression) setFormulaCustomExpression(ec.customExpression);
+          if (Array.isArray(ec.customVariables) && ec.customVariables.length > 0) {
+            setFormulaCustomVariables(ec.customVariables);
+          }
+        } else if (ec.architecture === 'CYCLE_BASED') {
+          setFormulaArchitecture('CYCLE_BASED');
+          if (Array.isArray(ec.cycles)) setFormulaCycles(ec.cycles);
+          if (ec.cycleAggregation) setFormulaCycleAggregation(ec.cycleAggregation);
+        } else if (ec.architecture === 'FLAT_POOL') {
+          setFormulaArchitecture('FLAT_POOL');
+          if (Array.isArray(ec.flatItems)) setFormulaFlatItems(ec.flatItems);
+          if (ec.flatRule) setFormulaFlatRule(ec.flatRule);
+        } else if (Array.isArray(ec) && ec.length > 0) {
+          setFormulaArchitecture('BUCKET_BASED');
+          setFormulaComponents(ec);
+        }
+      }
+    }
+
     setActiveMainTab('formula-builder');
   };
 
@@ -1041,6 +1247,144 @@ export default function RegulationMarksPage() {
     });
   };
 
+  // Convert current architecture's taken components into Custom Math variables & expression for direct editing
+  const handleEditAsCustomFormula = () => {
+    const vars: CustomFormulaVariable[] = [];
+    const seen = new Set<string>();
+    const nextInputs: Record<string, string> = { ...formulaCustomInputs };
+    let expr = formulaCustomExpression;
+
+    if (formulaArchitecture === 'CYCLE_BASED') {
+      const cycleExprs: string[] = [];
+      formulaCycles.forEach((cycle, cIdx) => {
+        const itemCodes: string[] = [];
+        (cycle.assessments || []).forEach((item) => {
+          const code = (item.code || `C${cIdx + 1}_ITEM`).toUpperCase().replace(/[^A-Z0-9_]/g, '');
+          if (code && !seen.has(code)) {
+            seen.add(code);
+            vars.push({ id: item.id || `v-${code}`, name: item.name, code, maxMarks: item.maxMarks });
+            const rawInput = formulaCycleInputs[cycle.id]?.[item.id];
+            nextInputs[code] = rawInput !== undefined && rawInput !== '' ? rawInput : String(Math.round(item.maxMarks * 0.8));
+          }
+          if (code) itemCodes.push(code);
+        });
+        if (itemCodes.length > 0) {
+          if (cycle.combinationRule === 'SUM') cycleExprs.push(`(${itemCodes.join(' + ')})`);
+          else cycleExprs.push(`AVG(${itemCodes.join(', ')})`);
+        }
+      });
+      if (cycleExprs.length > 0) {
+        if (formulaCycleAggregation.rule === 'BEST_1') {
+          expr = cycleExprs.length > 1 ? `MAX(${cycleExprs.join(', ')})` : cycleExprs[0];
+        } else if (formulaCycleAggregation.rule === 'WEIGHTED_80_20' && cycleExprs.length >= 2) {
+          const bw = ((formulaCycleAggregation.bestWeight ?? 80) / 100).toFixed(2);
+          const ow = ((formulaCycleAggregation.otherWeight ?? 20) / 100).toFixed(2);
+          expr = `${bw} * MAX(${cycleExprs[0]}, ${cycleExprs[1]}) + ${ow} * MIN(${cycleExprs[0]}, ${cycleExprs[1]})`;
+        } else if (formulaCycleAggregation.rule === 'SUM') {
+          expr = cycleExprs.join(' + ');
+        } else {
+          expr = cycleExprs.length > 1 ? `AVG(${cycleExprs.join(', ')})` : cycleExprs[0];
+        }
+      }
+    } else if (formulaArchitecture === 'FLAT_POOL') {
+      const codes: string[] = [];
+      formulaFlatItems.forEach((item, idx) => {
+        const code = (item.code || `ITEM${idx + 1}`).toUpperCase().replace(/[^A-Z0-9_]/g, '');
+        if (code && !seen.has(code)) {
+          seen.add(code);
+          vars.push({ id: item.id || `v-${code}`, name: item.name, code, maxMarks: item.maxMarks });
+          const rawInput = formulaFlatInputs[item.id];
+          nextInputs[code] = rawInput !== undefined && rawInput !== '' ? rawInput : String(Math.round(item.maxMarks * 0.8));
+        }
+        if (code) codes.push(code);
+      });
+      if (codes.length > 0) {
+        expr = formulaFlatRule === 'SUM_ALL' ? codes.join(' + ') : `AVG(${codes.join(', ')})`;
+      }
+    } else if (formulaArchitecture === 'BUCKET_BASED') {
+      const bucketParts: string[] = [];
+      formulaComponents.forEach((comp) => {
+        const instanceCodes: string[] = [];
+        for (let i = 0; i < comp.count; i++) {
+          const code = `${comp.code.toUpperCase().replace(/[^A-Z0-9_]/g, '')}${comp.count > 1 ? i + 1 : ''}`;
+          if (code && !seen.has(code)) {
+            seen.add(code);
+            vars.push({
+              id: `${comp.id}-${i + 1}`,
+              name: comp.count > 1 ? `${comp.name} ${i + 1}` : comp.name,
+              code,
+              maxMarks: comp.maxMarksPerInstance,
+            });
+            const rawInput = formulaTestInputs[comp.id]?.[i];
+            nextInputs[code] = rawInput !== undefined && rawInput !== '' ? rawInput : String(Math.round(comp.maxMarksPerInstance * 0.8));
+          }
+          if (code) instanceCodes.push(code);
+        }
+        if (instanceCodes.length > 0) {
+          const scaleFactor = comp.maxMarksPerInstance > 0 && comp.scaledMaxMarks !== comp.maxMarksPerInstance
+            ? ` * (${comp.scaledMaxMarks} / ${comp.maxMarksPerInstance})`
+            : '';
+          if (comp.aggregationRule === 'SUM_ALL') {
+            bucketParts.push(`(${instanceCodes.join(' + ')})`);
+          } else if (comp.aggregationRule === 'WEIGHTED' && instanceCodes.length >= 2) {
+            bucketParts.push(`(0.8 * MAX(${instanceCodes.join(', ')}) + 0.2 * MIN(${instanceCodes.join(', ')}))${scaleFactor}`);
+          } else {
+            bucketParts.push(`AVG(${instanceCodes.join(', ')})${scaleFactor}`);
+          }
+        }
+      });
+      if (bucketParts.length > 0) {
+        expr = bucketParts.join(' + ');
+      }
+    }
+
+    if (vars.length > 0) {
+      setFormulaCustomVariables(vars);
+      setFormulaCustomInputs(nextInputs);
+    }
+    if (expr) {
+      setFormulaCustomExpression(expr);
+    }
+    setFormulaArchitecture('CUSTOM_EXPRESSION');
+  };
+
+  // Validate Custom Formula against Backend Engine & Check Taken Component Usage
+  const [validatingFormula, setValidatingFormula] = useState(false);
+  const handleValidateFormulaServer = async () => {
+    if (!formulaValidation.valid) {
+      toast.push(`Formula Invalid: ${formulaValidation.error}`, 'danger');
+      return;
+    }
+    if (formulaCustomVariables.length > 0 && formulaValidation.detectedVariables.length === 0) {
+      toast.push('Warning: None of your taken assessment components are used in the formula.', 'warning');
+      return;
+    }
+    try {
+      setValidatingFormula(true);
+      const varsPayload: Record<string, number> = {};
+      formulaCustomVariables.forEach((v) => {
+        const val = parseFloat(formulaCustomInputs[v.code] ?? '');
+        varsPayload[v.code] = !isNaN(val) ? val : Math.round(v.maxMarks * 0.8);
+      });
+      const res = await api.validateRegulationMarksFormula({
+        expression: formulaCustomExpression.trim(),
+        variables: varsPayload,
+      });
+      if (res.valid) {
+        const unusedMsg = formulaValidation.unusedVariables.length > 0
+          ? ` (Unused: ${formulaValidation.unusedVariables.join(', ')})`
+          : ' (All taken components used)';
+        toast.push(`Formula Validated! Evaluated Score: ${res.result?.toFixed(2) ?? formulaValidation.sampleResult}M${unusedMsg}`, 'success');
+      } else {
+        toast.push(`Validation Failed: ${res.error}`, 'danger');
+      }
+    } catch (err) {
+      toast.push(err instanceof ApiError ? err.message : 'Failed to validate formula', 'danger');
+    } finally {
+      setValidatingFormula(false);
+    }
+  };
+
   // Architecture Switcher Handler
   const handleSelectArchitecture = (arch: EvaluationArchitecture) => {
     setFormulaArchitecture(arch);
@@ -1054,7 +1398,63 @@ export default function RegulationMarksPage() {
       setFormulaMaxInternal('40');
       setFormulaMaxExternal('60');
       setFormulaMaxTotal('100');
+    } else if (arch === 'CUSTOM_EXPRESSION') {
+      if (formulaCustomVariables.length === 0) {
+        setFormulaCustomVariables(DEFAULT_CUSTOM_VARIABLES);
+      }
+      setFormulaMaxInternal('40');
+      setFormulaMaxExternal('60');
+      setFormulaMaxTotal('100');
     }
+  };
+
+  // Custom Assessment Variables Handlers (User-Created Tokens for Custom Formula)
+  const handleAddCustomVariable = (code?: string | React.MouseEvent, name?: string, maxMarks?: number) => {
+    const codeParam = typeof code === 'string' ? code : undefined;
+    const rawCode = (codeParam || newVarCode).trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+    if (!rawCode) {
+      toast.push('Variable Code is required (e.g. QUIZ1, LAB, ATTN)', 'warning');
+      return;
+    }
+    if (formulaCustomVariables.some((v) => v.code.toUpperCase() === rawCode)) {
+      toast.push(`Variable with code '${rawCode}' already exists`, 'warning');
+      return;
+    }
+    const maxVal = maxMarks !== undefined ? maxMarks : (parseFloat(newVarMaxMarks) || 20);
+    const newVar: CustomFormulaVariable = {
+      id: `v-${Date.now()}`,
+      code: rawCode,
+      name: (name || newVarName).trim() || `Assessment ${rawCode}`,
+      maxMarks: maxVal,
+      description: newVarDesc.trim() || undefined,
+    };
+    setFormulaCustomVariables((prev) => [...prev, newVar]);
+    setFormulaCustomInputs((prev) => ({
+      ...prev,
+      [rawCode]: String(Math.round(maxVal * 0.8)),
+    }));
+    setNewVarCode('');
+    setNewVarName('');
+    setNewVarMaxMarks('20');
+    setNewVarDesc('');
+    setIsAddingCustomVar(false);
+    toast.push(`Created variable '${rawCode}' (${maxVal} Marks)`, 'success');
+  };
+
+  const handleDeleteCustomVariable = (varId: string) => {
+    setFormulaCustomVariables((prev) => prev.filter((v) => v.id !== varId));
+  };
+
+  const handleResetDefaultVariables = () => {
+    setFormulaCustomVariables(DEFAULT_CUSTOM_VARIABLES);
+    toast.push('Reset variables to default presets', 'info');
+  };
+
+  const handleCustomTestInputChange = (code: string, val: string) => {
+    setFormulaCustomInputs((prev) => ({
+      ...prev,
+      [code]: val,
+    }));
   };
 
   // Cycle Management Handlers
@@ -1225,7 +1625,32 @@ export default function RegulationMarksPage() {
     }[] = [];
 
     // Evaluate based on active architecture
-    if (formulaArchitecture === 'CYCLE_BASED') {
+    if (formulaArchitecture === 'CUSTOM_EXPRESSION') {
+      const vars: Record<string, number> = {};
+      formulaCustomVariables.forEach((v) => {
+        const valStr = formulaCustomInputs[v.code] ?? '';
+        const num = parseFloat(valStr);
+        const validVal = !isNaN(num) ? Math.min(Math.max(0, num), v.maxMarks) : Math.round(v.maxMarks * 0.75);
+        vars[v.code] = validVal;
+        breakdown.push({
+          componentId: v.id,
+          name: v.name,
+          code: v.code,
+          rawScores: [validVal],
+          rawAverage: validVal,
+          scaledScore: validVal,
+          scaledMax: v.maxMarks,
+          step: `${v.code} (${v.name}): ${validVal} / ${v.maxMarks}`,
+        });
+      });
+
+      const validation = validateFormulaExpression(formulaCustomExpression, formulaCustomVariables, vars);
+      if (validation.valid && validation.sampleResult !== undefined) {
+        finalMarks = validation.sampleResult;
+      } else {
+        finalMarks = 0;
+      }
+    } else if (formulaArchitecture === 'CYCLE_BASED') {
       const cycleScores: number[] = [];
       formulaCycles.forEach((cycle) => {
         const itemScores: number[] = [];
@@ -1442,6 +1867,9 @@ export default function RegulationMarksPage() {
     formulaFlatInputs,
     formulaComponents,
     formulaTestInputs,
+    formulaCustomExpression,
+    formulaCustomVariables,
+    formulaCustomInputs,
     formulaMaxInternal,
     formulaMinPassPct,
     formulaMaxExternal,
@@ -1492,9 +1920,18 @@ export default function RegulationMarksPage() {
         flatBestCount: formulaFlatBestCount,
       };
     } else if (formulaArchitecture === 'CUSTOM_EXPRESSION') {
+      if (!formulaValidation.valid) {
+        toast.push(`Cannot save formula: ${formulaValidation.error || 'Invalid mathematical expression'}`, 'danger');
+        return;
+      }
+      if (formulaCustomVariables.length > 0 && formulaValidation.detectedVariables.length === 0) {
+        toast.push('Cannot save formula: Please use at least one taken assessment component in the formula.', 'warning');
+        return;
+      }
       evalComponentsPayload = {
         architecture: 'CUSTOM_EXPRESSION',
-        customExpression: formulaCustomExpression,
+        customExpression: formulaCustomExpression.trim(),
+        customVariables: formulaCustomVariables,
         flatItems: formulaFlatItems,
       };
     }
@@ -2349,966 +2786,959 @@ export default function RegulationMarksPage() {
 
       {/* TAB 2: DYNAMIC ASSESSMENT FORMULA BUILDER & PLAYGROUND */}
       {activeMainTab === 'formula-builder' && (
-        <div className="space-y-6">
-          <Card>
-            <CardHeader
-              title="✨ Custom Assessment Formula Builder & Interactive Playground"
-              description="Empower users to build dynamic examination formulas with custom assessment components (e.g. 3 Mids + 2 Assignments, Objective Quizzes, Practicals, Attendance). Test live candidate marks and save directly to regulations, courses, or study years."
-              action={
+        <div className="space-y-3">
+          {/* TOP COMPACT BAR: TARGET SCOPE + APPROACH TOGGLE + SAVE */}
+          <div className="p-3.5 rounded-xl border border-indigo-200 bg-white shadow-2xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {/* Left: Target Scope Summary + Selectors */}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="pr-2 border-r border-slate-200">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-indigo-700 block">
+                    Target Scope
+                  </span>
+                  <span className="text-xs font-black text-slate-900">
+                    {formulaTargetYear
+                      ? `${formulaTargetRegCode} › ${data?.regulations.find(r => r.regulationCode === formulaTargetRegCode)?.courses?.find(c => String(c.courseId) === formulaTargetCourseId)?.courseName || 'Course'} › Y${formulaTargetYear}`
+                      : formulaTargetCourseId
+                      ? `${formulaTargetRegCode} › ${data?.regulations.find(r => r.regulationCode === formulaTargetRegCode)?.courses?.find(c => String(c.courseId) === formulaTargetCourseId)?.courseName || 'Course'} (All Years)`
+                      : formulaTargetRegCode === 'GLOBAL_DEFAULT'
+                      ? 'Global Default'
+                      : `${formulaTargetRegCode} Baseline`}
+                  </span>
+                </div>
+
+                {/* Regulation Select */}
+                <select
+                  aria-label="Target Regulation"
+                  value={formulaTargetRegCode}
+                  onChange={(e) => {
+                    setFormulaTargetRegCode(e.target.value);
+                    setFormulaTargetCourseId('');
+                    setFormulaTargetYear('');
+                  }}
+                  className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-slate-50 font-bold text-slate-900 outline-none focus:border-indigo-500"
+                >
+                  <option value="GLOBAL_DEFAULT">Global Standard Default</option>
+                  {data?.regulations.map((r) => (
+                    <option key={r.regulationCode} value={r.regulationCode}>
+                      {r.regulationCode} {r.regulationName ? `— ${r.regulationName}` : ''}
+                    </option>
+                  ))}
+                </select>
+
+                {/* Course Select */}
+                {formulaTargetRegCode !== 'GLOBAL_DEFAULT' && (
+                  <select
+                    aria-label="Target Course"
+                    value={formulaTargetCourseId}
+                    onChange={(e) => {
+                      setFormulaTargetCourseId(e.target.value);
+                      setFormulaTargetYear('');
+                    }}
+                    className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-slate-50 font-bold text-slate-900 outline-none focus:border-indigo-500"
+                  >
+                    <option value="">Regulation-Wide Default</option>
+                    {data?.regulations
+                      .find((r) => r.regulationCode === formulaTargetRegCode)
+                      ?.courses?.map((c) => (
+                        <option key={c.courseId} value={String(c.courseId)}>
+                          {c.courseName} ({c.totalYears}Y)
+                        </option>
+                      ))}
+                  </select>
+                )}
+
+                {/* Year Multi-Select Pills */}
+                {formulaTargetCourseId && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormulaTargetYear('');
+                        setFormulaSelectedYears([]);
+                      }}
+                      className={`px-2 py-1 text-[11px] rounded-md font-bold transition-all cursor-pointer ${
+                        !formulaTargetYear && formulaSelectedYears.length === 0
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      All Years
+                    </button>
+                    {data?.regulations
+                      .find((r) => r.regulationCode === formulaTargetRegCode)
+                      ?.courses?.find((c) => String(c.courseId) === formulaTargetCourseId)
+                      ?.years.map((y) => {
+                        const isSelected =
+                          formulaTargetYear === String(y.yearOfStudy) ||
+                          formulaSelectedYears.includes(y.yearOfStudy);
+                        return (
+                          <button
+                            key={y.yearOfStudy}
+                            type="button"
+                            onClick={() => {
+                              let next: number[];
+                              if (formulaSelectedYears.includes(y.yearOfStudy)) {
+                                next = formulaSelectedYears.filter((num) => num !== y.yearOfStudy);
+                              } else {
+                                next = [...formulaSelectedYears, y.yearOfStudy].sort((a, b) => a - b);
+                              }
+                              setFormulaSelectedYears(next);
+                              if (next.length === 1) {
+                                setFormulaTargetYear(String(next[0]));
+                              } else {
+                                setFormulaTargetYear('');
+                              }
+                            }}
+                            className={`px-2 py-1 text-[11px] rounded-md font-bold transition-all cursor-pointer ${
+                              isSelected
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                            }`}
+                          >
+                            Y{y.yearOfStudy}{y.isCustomized ? '★' : ''}
+                          </button>
+                        );
+                      })}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const matched = data?.regulations
+                          .find((r) => r.regulationCode === formulaTargetRegCode)
+                          ?.courses?.find((c) => String(c.courseId) === formulaTargetCourseId);
+                        if (matched) {
+                          const remaining = matched.years
+                            .filter((y) => y.yearOfStudy > 1)
+                            .map((y) => y.yearOfStudy);
+                          setFormulaSelectedYears(remaining);
+                          setFormulaTargetYear('');
+                        }
+                      }}
+                      className="text-[10px] text-indigo-700 hover:underline px-1 font-bold cursor-pointer"
+                    >
+                      Y2+
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Right: Compact Approach Switcher + Save Button */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200">
+                  {[
+                    {
+                      id: 'CYCLE_BASED' as const,
+                      label: 'Round-Wise',
+                      hint: 'Group assessments by round (e.g. Mid 1 + Assign 1, Mid 2 + Assign 2), then pick Best, Average, or 80:20',
+                    },
+                    {
+                      id: 'FLAT_POOL' as const,
+                      label: 'All Tests',
+                      hint: 'One combined list of all tests & assignments (Average, Sum, or Best N)',
+                    },
+                    {
+                      id: 'BUCKET_BASED' as const,
+                      label: 'Group-Wise',
+                      hint: 'Separate groups (e.g. Mids + Assignments) calculated and added together',
+                    },
+                    {
+                      id: 'CUSTOM_EXPRESSION' as const,
+                      label: 'Write Formula',
+                      hint: 'Write or edit your own custom math formula using assessment variables',
+                    },
+                  ].map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      title={mode.hint}
+                      onClick={() => handleSelectArchitecture(mode.id)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                        formulaArchitecture === mode.id
+                          ? 'bg-indigo-600 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
+
                 <Button
                   variant="primary"
                   size="sm"
                   onClick={() => void handleSaveFormulaFromPlayground()}
                   disabled={savingFormula}
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center gap-1.5 shadow-2xs"
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
                 >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4" />
+                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />
                   </svg>
-                  {savingFormula ? 'Saving Formula…' : 'Save Formula to Target Scope'}
+                  {savingFormula ? 'Saving…' : 'Save Formula'}
                 </Button>
-              }
-            />
-            <CardBody>
-              <div className="space-y-6">
-                {/* STEP 1: TARGET SCOPE SELECTION */}
-                <div className="p-4 rounded-xl border border-indigo-200 bg-linear-to-r from-indigo-50/70 via-white to-sky-50/60 space-y-3 shadow-2xs">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <span className="text-[10px] font-black uppercase tracking-wider text-indigo-800">
-                        Target Configuration Scope
-                      </span>
-                      <h4 className="text-sm font-black text-slate-900 mt-0.5">
-                        {formulaTargetYear
-                          ? `${formulaTargetRegCode} ➔ ${data?.regulations.find(r => r.regulationCode === formulaTargetRegCode)?.courses?.find(c => String(c.courseId) === formulaTargetCourseId)?.courseName || 'Course'} ➔ Year ${formulaTargetYear} of Study`
-                          : formulaTargetCourseId
-                          ? `${formulaTargetRegCode} ➔ ${data?.regulations.find(r => r.regulationCode === formulaTargetRegCode)?.courses?.find(c => String(c.courseId) === formulaTargetCourseId)?.courseName || 'Course'} (All Study Years)`
-                          : formulaTargetRegCode === 'GLOBAL_DEFAULT'
-                          ? 'Global Default Scheme (All Regulations)'
-                          : `${formulaTargetRegCode} Regulation Baseline`}
-                      </h4>
+              </div>
+            </div>
+          </div>
+
+          {/* SINGLE-EYE-VIEW 2-COLUMN WORKSPACE */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+            {/* LEFT COLUMN (7/12): DYNAMIC INTERNAL & EXTERNAL CONFIGURATION */}
+            <div className="xl:col-span-7 space-y-3">
+              {/* 1. DYNAMIC INTERNAL ASSESSMENT CARD */}
+              <div className="p-4 rounded-xl border border-indigo-200 bg-white space-y-3 shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-black text-slate-900 uppercase tracking-wide">
+                      1. Internal (CIE) Dynamic Setup
+                    </span>
+                    <span className="text-[11px] font-mono font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200">
+                      /{formulaMaxInternal}M
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {/* Scale & Cutoff inline */}
+                    <div className="flex items-center gap-1 text-[11px]">
+                      <span className="text-slate-500 font-bold">Max:</span>
+                      <input
+                        type="number"
+                        value={formulaMaxInternal}
+                        onChange={(e) => setFormulaMaxInternal(e.target.value)}
+                        className="w-12 px-1.5 py-0.5 text-center font-black rounded border border-slate-300 text-indigo-900"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1 text-[11px]">
+                      <span className="text-slate-500 font-bold">Pass%:</span>
+                      <input
+                        type="number"
+                        value={formulaMinPassPct}
+                        onChange={(e) => setFormulaMinPassPct(e.target.value)}
+                        className="w-12 px-1.5 py-0.5 text-center font-black rounded border border-slate-300 text-slate-900"
+                      />
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-3">
-                      {/* Regulation Select */}
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 uppercase">Regulation</label>
-                        <select
-                          value={formulaTargetRegCode}
-                          onChange={(e) => {
-                            setFormulaTargetRegCode(e.target.value);
-                            setFormulaTargetCourseId('');
-                            setFormulaTargetYear('');
-                          }}
-                          className="px-2.5 py-1.5 text-xs rounded-md border border-slate-300 bg-white font-bold text-slate-900 shadow-2xs"
-                        >
-                          <option value="GLOBAL_DEFAULT">Global Standard Default</option>
-                          {data?.regulations.map((r) => (
-                            <option key={r.regulationCode} value={r.regulationCode}>
-                              {r.regulationCode} {r.regulationName ? `— ${r.regulationName}` : ''}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      {/* Course Select */}
-                      {formulaTargetRegCode !== 'GLOBAL_DEFAULT' && (
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-500 uppercase">Course Scope</label>
-                          <select
-                            value={formulaTargetCourseId}
-                            onChange={(e) => {
-                              setFormulaTargetCourseId(e.target.value);
-                              setFormulaTargetYear('');
-                            }}
-                            className="px-2.5 py-1.5 text-xs rounded-md border border-slate-300 bg-white font-bold text-slate-900 shadow-2xs"
-                          >
-                            <option value="">Regulation-Wide Default</option>
-                            {data?.regulations
-                              .find((r) => r.regulationCode === formulaTargetRegCode)
-                              ?.courses?.map((c) => (
-                                <option key={c.courseId} value={String(c.courseId)}>
-                                  {c.courseName} ({c.totalYears} Years)
-                                </option>
-                              ))}
-                          </select>
-                        </div>
-                      )}
-
-                      {/* Year Select */}
-                      {formulaTargetCourseId && (
-                        <div className="space-y-1">
-                          <label className="block text-[10px] font-bold text-slate-500 uppercase">
-                            Study Years (Multi-Year Selection)
-                          </label>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setFormulaTargetYear('');
-                                setFormulaSelectedYears([]);
-                              }}
-                              className={`px-2.5 py-1 text-xs rounded-md font-bold transition-all cursor-pointer ${
-                                !formulaTargetYear && formulaSelectedYears.length === 0
-                                  ? 'bg-indigo-600 text-white shadow-2xs'
-                                  : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-100'
-                              }`}
-                            >
-                              All Years of Course
-                            </button>
-                            {data?.regulations
-                              .find((r) => r.regulationCode === formulaTargetRegCode)
-                              ?.courses?.find((c) => String(c.courseId) === formulaTargetCourseId)
-                              ?.years.map((y) => {
-                                const isSelected =
-                                  formulaTargetYear === String(y.yearOfStudy) ||
-                                  formulaSelectedYears.includes(y.yearOfStudy);
-
-                                return (
-                                  <button
-                                    key={y.yearOfStudy}
-                                    type="button"
-                                    onClick={() => {
-                                      let next: number[];
-                                      if (formulaSelectedYears.includes(y.yearOfStudy)) {
-                                        next = formulaSelectedYears.filter((num) => num !== y.yearOfStudy);
-                                      } else {
-                                        next = [...formulaSelectedYears, y.yearOfStudy].sort((a, b) => a - b);
-                                      }
-                                      setFormulaSelectedYears(next);
-                                      if (next.length === 1) {
-                                        setFormulaTargetYear(String(next[0]));
-                                      } else {
-                                        setFormulaTargetYear('');
-                                      }
-                                    }}
-                                    className={`px-2.5 py-1 text-xs rounded-md font-bold transition-all cursor-pointer flex items-center gap-1 ${
-                                      isSelected
-                                        ? 'bg-indigo-600 text-white shadow-2xs ring-2 ring-indigo-300'
-                                        : 'bg-white text-slate-800 border border-slate-300 hover:bg-slate-100'
-                                    }`}
-                                  >
-                                    <span>Year {y.yearOfStudy}</span>
-                                    {y.isCustomized && (
-                                      <span className="text-[9px] text-emerald-600 font-black">★</span>
-                                    )}
-                                  </button>
-                                );
-                              })}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const matched = data?.regulations
-                                  .find((r) => r.regulationCode === formulaTargetRegCode)
-                                  ?.courses?.find((c) => String(c.courseId) === formulaTargetCourseId);
-                                if (matched) {
-                                  const remaining = matched.years
-                                    .filter((y) => y.yearOfStudy > 1)
-                                    .map((y) => y.yearOfStudy);
-                                  setFormulaSelectedYears(remaining);
-                                  setFormulaTargetYear('');
-                                }
-                              }}
-                              className="text-[10px] text-indigo-700 hover:underline px-1.5 py-1 font-bold cursor-pointer"
-                            >
-                              Remaining (Y2+)
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                    {formulaArchitecture === 'BUCKET_BASED' && (
+                      <Button size="sm" variant="secondary" onClick={handleAddFormulaTabComponent} className="text-[11px] font-bold py-1 px-2">
+                        + Component
+                      </Button>
+                    )}
+                    {formulaArchitecture === 'CYCLE_BASED' && (
+                      <Button size="sm" variant="secondary" onClick={handleAddCycle} className="text-[11px] font-bold py-1 px-2 bg-indigo-50 text-indigo-900 border-indigo-200">
+                        + Cycle
+                      </Button>
+                    )}
+                    {formulaArchitecture === 'FLAT_POOL' && (
+                      <Button size="sm" variant="secondary" onClick={handleAddFlatItem} className="text-[11px] font-bold py-1 px-2 bg-indigo-50 text-indigo-900 border-indigo-200">
+                        + Item
+                      </Button>
+                    )}
                   </div>
                 </div>
 
-                {/* STEP 2: ASSESSMENT ARCHITECTURE & EVALUATION FORMULA BUILDER */}
-                <div className="p-5 rounded-xl border border-indigo-200 bg-white space-y-5 shadow-2xs">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-indigo-100 gap-3">
-                    <div>
-                      <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                        <span>🧩</span> Continuous Internal Assessment Architecture & Dynamic Scheme
-                      </h4>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Select an academic structure pattern and customize examination components, periodic cycles, marks, and aggregation rules without hardcoding.
-                      </p>
-                    </div>
+                {/* VIEW 1: PERIODIC CYCLES (COMPACT) */}
+                {formulaArchitecture === 'CYCLE_BASED' && (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {formulaCycles.map((cycle, cIdx) => (
+                        <div key={cycle.id || cIdx} className="p-3 rounded-lg border border-slate-200 bg-slate-50/60 space-y-2">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="w-5 h-5 rounded-full bg-indigo-600 text-white text-[10px] font-black flex items-center justify-center shrink-0">
+                              {cIdx + 1}
+                            </span>
+                            <input
+                              type="text"
+                              value={cycle.name}
+                              onChange={(e) => handleUpdateCycle(cIdx, 'name', e.target.value)}
+                              className="font-bold text-xs text-slate-900 bg-white px-2 py-1 rounded border border-slate-300 flex-1 min-w-0 outline-none focus:border-indigo-500"
+                              placeholder="Cycle Name"
+                            />
+                            <select
+                              value={cycle.combinationRule || 'AVERAGE'}
+                              onChange={(e) => handleUpdateCycle(cIdx, 'combinationRule', e.target.value)}
+                              className="px-1.5 py-1 rounded border border-slate-300 bg-white font-bold text-slate-700 text-[11px] outline-none"
+                              title="Inside-Cycle Combination Rule"
+                            >
+                              <option value="AVERAGE">Avg</option>
+                              <option value="SUM">Sum</option>
+                              <option value="WEIGHTED">Weighted</option>
+                            </select>
+                            {formulaCycles.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCycle(cIdx)}
+                                className="text-slate-400 hover:text-rose-600 px-1 cursor-pointer text-xs font-bold"
+                                title="Delete Cycle"
+                              >
+                                &times;
+                              </button>
+                            )}
+                          </div>
 
-                    <div className="flex items-center gap-2">
-                      {formulaArchitecture === 'BUCKET_BASED' && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={handleAddFormulaTabComponent}
-                          className="text-xs font-bold"
-                        >
-                          + Add Component
-                        </Button>
-                      )}
-                      {formulaArchitecture === 'CYCLE_BASED' && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={handleAddCycle}
-                          className="text-xs font-bold bg-indigo-50 text-indigo-900 border-indigo-300 hover:bg-indigo-100"
-                        >
-                          + Add Evaluation Cycle
-                        </Button>
-                      )}
-                      {formulaArchitecture === 'FLAT_POOL' && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={handleAddFlatItem}
-                          className="text-xs font-bold bg-indigo-50 text-indigo-900 border-indigo-300 hover:bg-indigo-100"
-                        >
-                          + Add Assessment Item
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* 4 ARCHITECTURE PATTERN SELECTOR CARDS */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                    {/* Pattern 1: Periodic Assessment Cycles */}
-                    <button
-                      type="button"
-                      onClick={() => handleSelectArchitecture('CYCLE_BASED')}
-                      className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer relative ${
-                        formulaArchitecture === 'CYCLE_BASED'
-                          ? 'border-indigo-600 bg-indigo-50/70 shadow-xs ring-2 ring-indigo-300'
-                          : 'border-slate-200 bg-slate-50/50 hover:bg-white hover:border-slate-300'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-base">🔄</span>
-                        {formulaArchitecture === 'CYCLE_BASED' && (
-                          <span className="text-[10px] font-black uppercase text-indigo-800 bg-indigo-100 px-2 py-0.5 rounded border border-indigo-300">
-                            Active Pattern
-                          </span>
-                        )}
-                      </div>
-                      <h5 className="font-black text-xs text-slate-900 mt-2">Periodic Cycles / Rounds</h5>
-                      <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-                        (Mid 1 + Assign 1) & (Mid 2 + Assign 2) &rarr; Best-of, Average, or 80:20 of Cycles.
-                      </p>
-                    </button>
-
-                    {/* Pattern 2: Flat Assessment Pool */}
-                    <button
-                      type="button"
-                      onClick={() => handleSelectArchitecture('FLAT_POOL')}
-                      className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer relative ${
-                        formulaArchitecture === 'FLAT_POOL'
-                          ? 'border-indigo-600 bg-indigo-50/70 shadow-xs ring-2 ring-indigo-300'
-                          : 'border-slate-200 bg-slate-50/50 hover:bg-white hover:border-slate-300'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-base">🗂️</span>
-                        {formulaArchitecture === 'FLAT_POOL' && (
-                          <span className="text-[10px] font-black uppercase text-indigo-800 bg-indigo-100 px-2 py-0.5 rounded border border-indigo-300">
-                            Active Pattern
-                          </span>
-                        )}
-                      </div>
-                      <h5 className="font-black text-xs text-slate-900 mt-2">Flat Assessment Pool</h5>
-                      <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-                        2 Mids + 2 Assignments + 1 Project (5 items total) &rarr; Average of all 5 or Sum.
-                      </p>
-                    </button>
-
-                    {/* Pattern 3: Independent Component Buckets */}
-                    <button
-                      type="button"
-                      onClick={() => handleSelectArchitecture('BUCKET_BASED')}
-                      className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer relative ${
-                        formulaArchitecture === 'BUCKET_BASED'
-                          ? 'border-indigo-600 bg-indigo-50/70 shadow-xs ring-2 ring-indigo-300'
-                          : 'border-slate-200 bg-slate-50/50 hover:bg-white hover:border-slate-300'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-base">📊</span>
-                        {formulaArchitecture === 'BUCKET_BASED' && (
-                          <span className="text-[10px] font-black uppercase text-indigo-800 bg-indigo-100 px-2 py-0.5 rounded border border-indigo-300">
-                            Active Pattern
-                          </span>
-                        )}
-                      </div>
-                      <h5 className="font-black text-xs text-slate-900 mt-2">Component Buckets</h5>
-                      <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-                        Separate Mids (80:20 or Avg, 30M) + Assignments (Avg, 10M) summed together.
-                      </p>
-                    </button>
-
-                    {/* Pattern 4: Custom Math Expression */}
-                    <button
-                      type="button"
-                      onClick={() => handleSelectArchitecture('CUSTOM_EXPRESSION')}
-                      className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer relative ${
-                        formulaArchitecture === 'CUSTOM_EXPRESSION'
-                          ? 'border-indigo-600 bg-indigo-50/70 shadow-xs ring-2 ring-indigo-300'
-                          : 'border-slate-200 bg-slate-50/50 hover:bg-white hover:border-slate-300'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-base">✍️</span>
-                        {formulaArchitecture === 'CUSTOM_EXPRESSION' && (
-                          <span className="text-[10px] font-black uppercase text-indigo-800 bg-indigo-100 px-2 py-0.5 rounded border border-indigo-300">
-                            Active Pattern
-                          </span>
-                        )}
-                      </div>
-                      <h5 className="font-black text-xs text-slate-900 mt-2">Custom Math Formula</h5>
-                      <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-                        Write free-form mathematical expressions with dynamic variable tokens and functions.
-                      </p>
-                    </button>
-                  </div>
-
-                  {/* ------------------------------------------------------------- */}
-                  {/* VIEW 1: PERIODIC ASSESSMENT CYCLES BUILDER */}
-                  {/* ------------------------------------------------------------- */}
-                  {formulaArchitecture === 'CYCLE_BASED' && (
-                    <div className="space-y-4 pt-1">
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {formulaCycles.map((cycle, cIdx) => (
-                          <div
-                            key={cycle.id || cIdx}
-                            className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/30 space-y-3.5 relative shadow-2xs"
-                          >
-                            <div className="flex items-center justify-between border-b border-indigo-100 pb-2">
-                              <div className="flex items-center gap-2 flex-1">
-                                <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-black flex items-center justify-center">
-                                  {cIdx + 1}
-                                </span>
+                          <div className="space-y-1.5">
+                            {(cycle.assessments || []).map((item: CycleAssessmentItem, itemIdx: number) => (
+                              <div key={item.id || itemIdx} className="flex items-center gap-1.5 text-xs">
                                 <input
                                   type="text"
-                                  value={cycle.name}
-                                  onChange={(e) => handleUpdateCycle(cIdx, 'name', e.target.value)}
-                                  className="font-black text-xs text-slate-900 bg-white px-2.5 py-1 rounded border border-slate-300 flex-1 outline-none focus:border-indigo-500"
-                                  placeholder="Cycle Name (e.g. Internal Assessment 1)"
+                                  value={item.name}
+                                  onChange={(e) => handleUpdateCycleAssessment(cIdx, itemIdx, 'name', e.target.value)}
+                                  placeholder="Assessment"
+                                  className="font-semibold text-[11px] text-slate-900 bg-white px-2 py-1 rounded border border-slate-200 flex-1 min-w-0 outline-none"
                                 />
-                              </div>
-                              {formulaCycles.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteCycle(cIdx)}
-                                  className="text-slate-400 hover:text-rose-600 p-1 transition-colors cursor-pointer ml-2"
-                                  title="Delete Cycle"
-                                >
-                                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                                  </svg>
-                                </button>
-                              )}
-                            </div>
-
-                            {/* Cycle Internal Combination Rule */}
-                            <div className="flex items-center justify-between p-2 rounded-lg bg-white border border-slate-200 text-xs">
-                              <span className="font-bold text-slate-600">Inside-Cycle Rule:</span>
-                              <select
-                                value={cycle.combinationRule || 'AVERAGE'}
-                                onChange={(e) => handleUpdateCycle(cIdx, 'combinationRule', e.target.value)}
-                                className="px-2 py-0.5 rounded border border-slate-300 bg-slate-50 font-bold text-slate-800 text-xs outline-none"
-                              >
-                                <option value="AVERAGE">Average of items: (Mid + Assign) / 2</option>
-                                <option value="SUM">Sum of items: Mid + Assign</option>
-                                <option value="WEIGHTED">Weighted combination</option>
-                              </select>
-                            </div>
-
-                            {/* Assessments in this Cycle */}
-                            <div className="space-y-2">
-                              <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
-                                <span>Assessments in this Cycle:</span>
-                                <button
-                                  type="button"
-                                  onClick={() => handleAddCycleAssessment(cIdx)}
-                                  className="text-indigo-700 hover:underline font-bold cursor-pointer"
-                                >
-                                  + Add Item
-                                </button>
-                              </div>
-
-                              {(cycle.assessments || []).map((item: CycleAssessmentItem, itemIdx: number) => (
-                                <div
-                                  key={item.id || itemIdx}
-                                  className="flex items-center gap-2 p-2 rounded-lg bg-white border border-slate-200 text-xs"
-                                >
-                                  <input
-                                    type="text"
-                                    value={item.name}
-                                    onChange={(e) => handleUpdateCycleAssessment(cIdx, itemIdx, 'name', e.target.value)}
-                                    placeholder="Name (e.g. Mid Exam 1)"
-                                    className="font-bold text-xs text-slate-900 bg-slate-50 px-2 py-1 rounded border border-slate-200 flex-1 outline-none"
-                                  />
-                                  <input
-                                    type="text"
-                                    value={item.code}
-                                    onChange={(e) => handleUpdateCycleAssessment(cIdx, itemIdx, 'code', e.target.value.toUpperCase())}
-                                    placeholder="Code"
-                                    className="font-mono text-xs font-bold text-slate-600 bg-slate-50 px-2 py-1 rounded border border-slate-200 w-20 outline-none"
-                                  />
-                                  <div className="flex items-center gap-1">
-                                    <input
-                                      type="number"
-                                      min={1}
-                                      max={100}
-                                      value={item.maxMarks}
-                                      onChange={(e) => handleUpdateCycleAssessment(cIdx, itemIdx, 'maxMarks', parseFloat(e.target.value) || 10)}
-                                      className="w-14 px-1.5 py-1 rounded border border-slate-200 bg-slate-50 font-bold text-slate-900 text-center text-xs"
-                                    />
-                                    <span className="text-[10px] text-slate-400 font-bold">Marks</span>
-                                  </div>
-                                  {(cycle.assessments || []).length > 1 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteCycleAssessment(cIdx, itemIdx)}
-                                      className="text-slate-300 hover:text-rose-600 p-1 cursor-pointer"
-                                    >
-                                      &times;
-                                    </button>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-
-                      {/* Inter-Cycle Aggregation Scheme */}
-                      <div className="p-4 rounded-xl border border-indigo-200 bg-linear-to-r from-indigo-50/40 to-white space-y-3">
-                        <div className="flex items-center justify-between border-b border-indigo-100 pb-2">
-                          <span className="text-xs font-black uppercase text-indigo-900 tracking-wider">
-                            Inter-Cycle Aggregation Scheme (How to combine Cycle 1, Cycle 2, ...)
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                          <label
-                            className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer transition-all ${
-                              formulaCycleAggregation.rule === 'BEST_1'
-                                ? 'border-indigo-600 bg-white ring-2 ring-indigo-200 shadow-2xs'
-                                : 'border-slate-200 bg-white/70 hover:bg-white'
-                            }`}
-                          >
-                            <input
-                              type="radio"
-                              name="cycleAggregationRule"
-                              checked={formulaCycleAggregation.rule === 'BEST_1'}
-                              onChange={() => setFormulaCycleAggregation((p: CycleAggregationConfig) => ({ ...p, rule: 'BEST_1' }))}
-                              className="mt-0.5"
-                            />
-                            <div>
-                              <p className="text-xs font-bold text-slate-900">Best Single Cycle (100%)</p>
-                              <p className="text-[11px] text-slate-500 mt-0.5">
-                                Takes the maximum score between conducted cycles: MAX(Cycle 1, Cycle 2)
-                              </p>
-                            </div>
-                          </label>
-
-                          <label
-                            className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer transition-all ${
-                              formulaCycleAggregation.rule === 'AVERAGE'
-                                ? 'border-indigo-600 bg-white ring-2 ring-indigo-200 shadow-2xs'
-                                : 'border-slate-200 bg-white/70 hover:bg-white'
-                            }`}
-                          >
-                            <input
-                              type="radio"
-                              name="cycleAggregationRule"
-                              checked={formulaCycleAggregation.rule === 'AVERAGE'}
-                              onChange={() => setFormulaCycleAggregation((p: CycleAggregationConfig) => ({ ...p, rule: 'AVERAGE' }))}
-                              className="mt-0.5"
-                            />
-                            <div>
-                              <p className="text-xs font-bold text-slate-900">Average of All Cycles</p>
-                              <p className="text-[11px] text-slate-500 mt-0.5">
-                                Simple arithmetic mean: (Cycle 1 + Cycle 2) / 2
-                              </p>
-                            </div>
-                          </label>
-
-                          <label
-                            className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer transition-all ${
-                              formulaCycleAggregation.rule === 'WEIGHTED_80_20'
-                                ? 'border-indigo-600 bg-white ring-2 ring-indigo-200 shadow-2xs'
-                                : 'border-slate-200 bg-white/70 hover:bg-white'
-                            }`}
-                          >
-                            <input
-                              type="radio"
-                              name="cycleAggregationRule"
-                              checked={formulaCycleAggregation.rule === 'WEIGHTED_80_20'}
-                              onChange={() => setFormulaCycleAggregation((p: CycleAggregationConfig) => ({ ...p, rule: 'WEIGHTED_80_20' }))}
-                              className="mt-0.5"
-                            />
-                            <div>
-                              <p className="text-xs font-bold text-slate-900">80% Best + 20% Other Cycle</p>
-                              <p className="text-[11px] text-slate-500 mt-0.5">
-                                Weighted ratio: (80% &times; Best) + (20% &times; Remaining)
-                              </p>
-                            </div>
-                          </label>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* ------------------------------------------------------------- */}
-                  {/* VIEW 2: FLAT ASSESSMENT POOL BUILDER */}
-                  {/* ------------------------------------------------------------- */}
-                  {formulaArchitecture === 'FLAT_POOL' && (
-                    <div className="space-y-4 pt-1">
-                      <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-slate-700">Pool Aggregation Strategy:</span>
-                          <select
-                            value={formulaFlatRule}
-                            onChange={(e) => setFormulaFlatRule(e.target.value as any)}
-                            className="px-2.5 py-1 rounded-md border border-slate-300 bg-white font-bold text-slate-900"
-                          >
-                            <option value="AVERAGE_ALL">Average of All Conducted Items (Sum / Count)</option>
-                            <option value="SUM_ALL">Sum of All Items</option>
-                            <option value="BEST_N">Best N of Items</option>
-                          </select>
-                        </div>
-                        {formulaFlatRule === 'BEST_N' && (
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-bold text-slate-600">Take Top:</span>
-                            <input
-                              type="number"
-                              min={1}
-                              max={formulaFlatItems.length}
-                              value={formulaFlatBestCount}
-                              onChange={(e) => setFormulaFlatBestCount(parseInt(e.target.value, 10) || 1)}
-                              className="w-14 px-2 py-1 rounded border border-slate-300 font-bold text-slate-900 text-center"
-                            />
-                            <span className="text-slate-500">items</span>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                        {formulaFlatItems.map((item, idx) => (
-                          <div
-                            key={item.id || idx}
-                            className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 hover:bg-white hover:border-indigo-300 transition-all space-y-2.5 shadow-2xs"
-                          >
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="w-5 h-5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-black flex items-center justify-center">
-                                {idx + 1}
-                              </span>
-                              <input
-                                type="text"
-                                value={item.name}
-                                onChange={(e) => handleUpdateFlatItem(idx, 'name', e.target.value)}
-                                placeholder="Assessment Name"
-                                className="font-bold text-xs text-slate-900 bg-white px-2 py-1 rounded border border-slate-300 flex-1 outline-none"
-                              />
-                              {formulaFlatItems.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteFlatItem(idx)}
-                                  className="text-slate-400 hover:text-rose-600 p-1 cursor-pointer"
-                                >
-                                  &times;
-                                </button>
-                              )}
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-2 text-xs">
-                              <div>
-                                <label className="block text-[10px] font-bold text-slate-500 uppercase">Code</label>
                                 <input
                                   type="text"
                                   value={item.code}
-                                  onChange={(e) => handleUpdateFlatItem(idx, 'code', e.target.value.toUpperCase())}
-                                  className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono font-bold text-slate-700"
+                                  onChange={(e) => handleUpdateCycleAssessment(cIdx, itemIdx, 'code', e.target.value.toUpperCase())}
+                                  placeholder="Code"
+                                  className="font-mono text-[11px] font-bold text-slate-600 bg-white px-1.5 py-1 rounded border border-slate-200 w-16 outline-none text-center"
                                 />
-                              </div>
-                              <div>
-                                <label className="block text-[10px] font-bold text-slate-500 uppercase">Max Marks</label>
                                 <input
                                   type="number"
                                   min={1}
                                   max={100}
                                   value={item.maxMarks}
-                                  onChange={(e) => handleUpdateFlatItem(idx, 'maxMarks', parseFloat(e.target.value) || 10)}
-                                  className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-bold text-slate-900 text-center"
+                                  onChange={(e) => handleUpdateCycleAssessment(cIdx, itemIdx, 'maxMarks', parseFloat(e.target.value) || 10)}
+                                  className="w-12 px-1 py-1 rounded border border-slate-200 bg-white font-bold text-slate-900 text-center text-[11px]"
                                 />
+                                <span className="text-[10px] text-slate-400 font-bold">M</span>
+                                {(cycle.assessments || []).length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteCycleAssessment(cIdx, itemIdx)}
+                                    className="text-slate-300 hover:text-rose-600 px-0.5 cursor-pointer"
+                                  >
+                                    &times;
+                                  </button>
+                                )}
                               </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* ------------------------------------------------------------- */}
-                  {/* VIEW 3: COMPONENT BUCKETS (Existing) */}
-                  {/* ------------------------------------------------------------- */}
-                  {formulaArchitecture === 'BUCKET_BASED' && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-                      {formulaComponents.map((comp, idx) => (
-                        <div
-                          key={comp.id || idx}
-                          className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 hover:border-indigo-300 hover:bg-indigo-50/20 transition-all space-y-3 relative group"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 flex-1">
-                              <span className="w-6 h-6 rounded-full bg-indigo-100 text-indigo-800 text-xs font-black flex items-center justify-center">
-                                {idx + 1}
-                              </span>
-                              <input
-                                type="text"
-                                value={comp.name}
-                                onChange={(e) => handleUpdateFormulaTabComponent(idx, 'name', e.target.value)}
-                                placeholder="Component Name (e.g. Mid Exams)"
-                                className="font-black text-xs text-slate-900 bg-white px-2.5 py-1 rounded border border-slate-300 flex-1 outline-none focus:border-indigo-500"
-                              />
-                              <input
-                                type="text"
-                                value={comp.code}
-                                onChange={(e) => handleUpdateFormulaTabComponent(idx, 'code', e.target.value.toUpperCase())}
-                                placeholder="Code"
-                                className="font-mono text-xs font-bold text-slate-600 bg-white px-2 py-1 rounded border border-slate-300 w-24 outline-none focus:border-indigo-500"
-                              />
-                            </div>
-                            {formulaComponents.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteFormulaTabComponent(idx)}
-                                className="text-slate-400 hover:text-rose-600 p-1 transition-colors cursor-pointer"
-                                title="Delete Component"
-                              >
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                                </svg>
-                              </button>
-                            )}
-                          </div>
-
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                            <div>
-                              <label className="block text-[10px] font-bold text-slate-500 uppercase">Instances</label>
-                              <input
-                                type="number"
-                                min={1}
-                                max={10}
-                                value={comp.count}
-                                onChange={(e) => handleUpdateFormulaTabComponent(idx, 'count', parseInt(e.target.value, 10) || 1)}
-                                className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-bold text-slate-800"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[10px] font-bold text-slate-500 uppercase">Marks / Instance</label>
-                              <input
-                                type="number"
-                                min={1}
-                                max={100}
-                                value={comp.maxMarksPerInstance}
-                                onChange={(e) => handleUpdateFormulaTabComponent(idx, 'maxMarksPerInstance', parseFloat(e.target.value) || 30)}
-                                className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-bold text-slate-800"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[10px] font-bold text-slate-500 uppercase">Rule</label>
-                              <select
-                                value={comp.aggregationRule}
-                                onChange={(e) => handleUpdateFormulaTabComponent(idx, 'aggregationRule', e.target.value as any)}
-                                className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-bold text-slate-800 text-[11px]"
-                              >
-                                <option value="AVERAGE_ALL">Average of All</option>
-                                <option value="BEST_N">Best N of Total</option>
-                                <option value="WEIGHTED">Weighted (80:20)</option>
-                                <option value="SUM_ALL">Sum of Scores</option>
-                              </select>
-                            </div>
-                            <div>
-                              <label className="block text-[10px] font-bold text-indigo-700 uppercase">Scaled Max</label>
-                              <input
-                                type="number"
-                                min={0}
-                                max={100}
-                                value={comp.scaledMaxMarks}
-                                onChange={(e) => handleUpdateFormulaTabComponent(idx, 'scaledMaxMarks', parseFloat(e.target.value) || 0)}
-                                className="w-full px-2 py-1 rounded border border-indigo-300 bg-white font-black text-indigo-900"
-                              />
-                            </div>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() => handleAddCycleAssessment(cIdx)}
+                              className="text-[11px] text-indigo-700 hover:underline font-bold cursor-pointer"
+                            >
+                              + Add Assessment Item
+                            </button>
                           </div>
                         </div>
                       ))}
                     </div>
-                  )}
 
-                  {/* ------------------------------------------------------------- */}
-                  {/* VIEW 4: CUSTOM MATH EXPRESSION BUILDER */}
-                  {/* ------------------------------------------------------------- */}
-                  {formulaArchitecture === 'CUSTOM_EXPRESSION' && (
-                    <div className="space-y-3 pt-1">
-                      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
-                        <span className="font-bold text-slate-700 block">Available Assessment Variables:</span>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {['MID1', 'ASGN1', 'MID2', 'ASGN2', 'PROJ', 'MAX()', 'MIN()', 'AVG()', 'ROUND()'].map((tok) => (
+                    {/* Slim Inter-Cycle Aggregation Bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-indigo-50/50 border border-indigo-200 text-xs">
+                      <span className="text-[11px] font-black text-indigo-950 uppercase">Combine Cycles Using:</span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {[
+                          { id: 'BEST_1' as const, label: 'Best Single Cycle' },
+                          { id: 'AVERAGE' as const, label: 'Average of Cycles' },
+                          { id: 'WEIGHTED_80_20' as const, label: '80% Best + 20% Other' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setFormulaCycleAggregation((p: CycleAggregationConfig) => ({ ...p, rule: opt.id }))}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-all ${
+                              formulaCycleAggregation.rule === opt.id
+                                ? 'bg-indigo-600 text-white shadow-2xs'
+                                : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* VIEW 2: FLAT ASSESSMENT POOL (COMPACT) */}
+                {formulaArchitecture === 'FLAT_POOL' && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-slate-700 text-[11px]">Pool Rule:</span>
+                        <select
+                          value={formulaFlatRule}
+                          onChange={(e) => setFormulaFlatRule(e.target.value as any)}
+                          className="px-2 py-1 rounded border border-slate-300 bg-white font-bold text-slate-900 text-xs"
+                        >
+                          <option value="AVERAGE_ALL">Average of All Items</option>
+                          <option value="SUM_ALL">Sum of All Items</option>
+                          <option value="BEST_N">Best N of Items</option>
+                        </select>
+                      </div>
+                      {formulaFlatRule === 'BEST_N' && (
+                        <div className="flex items-center gap-1.5 text-xs">
+                          <span className="font-bold text-slate-600">Top:</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={formulaFlatItems.length}
+                            value={formulaFlatBestCount}
+                            onChange={(e) => setFormulaFlatBestCount(parseInt(e.target.value, 10) || 1)}
+                            className="w-12 px-1.5 py-0.5 rounded border border-slate-300 font-bold text-center"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+                      {formulaFlatItems.map((item, idx) => (
+                        <div key={item.id || idx} className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/50 space-y-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={item.name}
+                              onChange={(e) => handleUpdateFlatItem(idx, 'name', e.target.value)}
+                              className="font-bold text-xs text-slate-900 bg-white px-2 py-1 rounded border border-slate-300 flex-1 min-w-0 outline-none"
+                              placeholder="Name"
+                            />
+                            {formulaFlatItems.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteFlatItem(idx)}
+                                className="text-slate-400 hover:text-rose-600 px-1 cursor-pointer"
+                              >
+                                &times;
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[11px]">
+                            <input
+                              type="text"
+                              value={item.code}
+                              onChange={(e) => handleUpdateFlatItem(idx, 'code', e.target.value.toUpperCase())}
+                              className="flex-1 px-2 py-0.5 rounded border border-slate-200 bg-white font-mono font-bold text-slate-700"
+                            />
+                            <input
+                              type="number"
+                              min={1}
+                              max={100}
+                              value={item.maxMarks}
+                              onChange={(e) => handleUpdateFlatItem(idx, 'maxMarks', parseFloat(e.target.value) || 10)}
+                              className="w-14 px-1.5 py-0.5 rounded border border-slate-200 bg-white font-bold text-slate-900 text-center"
+                            />
+                            <span className="text-slate-400 font-bold">M</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* VIEW 3: COMPONENT BUCKETS (COMPACT) */}
+                {formulaArchitecture === 'BUCKET_BASED' && (
+                  <div className="space-y-2.5">
+                    {formulaComponents.map((comp, idx) => (
+                      <div key={comp.id || idx} className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/50 flex flex-wrap items-center gap-2 text-xs">
+                        <input
+                          type="text"
+                          value={comp.name}
+                          onChange={(e) => handleUpdateFormulaTabComponent(idx, 'name', e.target.value)}
+                          placeholder="Component"
+                          className="font-bold text-xs text-slate-900 bg-white px-2 py-1 rounded border border-slate-300 flex-1 min-w-[130px] outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={comp.code}
+                          onChange={(e) => handleUpdateFormulaTabComponent(idx, 'code', e.target.value.toUpperCase())}
+                          placeholder="Code"
+                          className="font-mono text-xs font-bold text-slate-600 bg-white px-2 py-1 rounded border border-slate-300 w-20 outline-none text-center"
+                        />
+                        <div className="flex items-center gap-1">
+                          <span className="text-[10px] font-bold text-slate-500">Qty:</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={10}
+                            value={comp.count}
+                            onChange={(e) => handleUpdateFormulaTabComponent(idx, 'count', parseInt(e.target.value, 10) || 1)}
+                            className="w-12 px-1.5 py-1 rounded border border-slate-300 bg-white font-bold text-center"
+                          />
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <span className="text-[10px] font-bold text-slate-500">Max:</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={100}
+                            value={comp.maxMarksPerInstance}
+                            onChange={(e) => handleUpdateFormulaTabComponent(idx, 'maxMarksPerInstance', parseFloat(e.target.value) || 30)}
+                            className="w-12 px-1.5 py-1 rounded border border-slate-300 bg-white font-bold text-center"
+                          />
+                        </div>
+                        <select
+                          value={comp.aggregationRule}
+                          onChange={(e) => handleUpdateFormulaTabComponent(idx, 'aggregationRule', e.target.value as any)}
+                          className="px-2 py-1 rounded border border-slate-300 bg-white font-bold text-slate-800 text-[11px]"
+                        >
+                          <option value="AVERAGE_ALL">Avg All</option>
+                          <option value="BEST_N">Best N</option>
+                          <option value="WEIGHTED">80:20</option>
+                          <option value="SUM_ALL">Sum</option>
+                        </select>
+                        <div className="flex items-center gap-1">
+                          <span className="text-[10px] font-bold text-indigo-700">Scale:</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={comp.scaledMaxMarks}
+                            onChange={(e) => handleUpdateFormulaTabComponent(idx, 'scaledMaxMarks', parseFloat(e.target.value) || 0)}
+                            className="w-12 px-1.5 py-1 rounded border border-indigo-300 bg-white font-black text-indigo-900 text-center"
+                          />
+                        </div>
+                        {formulaComponents.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteFormulaTabComponent(idx)}
+                            className="text-slate-400 hover:text-rose-600 px-1 cursor-pointer font-bold"
+                          >
+                            &times;
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* VIEW 4: CUSTOM MATH FORMULA (COMPACT) */}
+                {formulaArchitecture === 'CUSTOM_EXPRESSION' && (
+                  <div className="space-y-2.5">
+                    {/* Compact Variables Bar */}
+                    <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-black text-slate-700 uppercase">Variables (click to insert):</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleResetDefaultVariables}
+                            className="text-[10px] font-bold text-slate-600 hover:text-slate-900 bg-white border border-slate-300 px-2 py-0.5 rounded cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIsAddingCustomVar(!isAddingCustomVar)}
+                            className="text-[10px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 px-2 py-0.5 rounded cursor-pointer"
+                          >
+                            {isAddingCustomVar ? 'Cancel' : '+ New Variable'}
+                          </button>
+                        </div>
+                      </div>
+
+                      {isAddingCustomVar && (
+                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 p-2 bg-white rounded-lg border border-indigo-300">
+                          <input
+                            type="text"
+                            value={newVarCode}
+                            onChange={(e) => setNewVarCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, ''))}
+                            placeholder="Code (e.g. QUIZ1)"
+                            className="px-2 py-1 text-xs font-mono font-bold rounded border border-slate-300 outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={newVarName}
+                            onChange={(e) => setNewVarName(e.target.value)}
+                            placeholder="Display Name"
+                            className="px-2 py-1 text-xs font-semibold rounded border border-slate-300 outline-none"
+                          />
+                          <input
+                            type="number"
+                            min={1}
+                            max={100}
+                            value={newVarMaxMarks}
+                            onChange={(e) => setNewVarMaxMarks(e.target.value)}
+                            placeholder="Max Marks"
+                            className="px-2 py-1 text-xs font-bold rounded border border-slate-300 outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleAddCustomVariable()}
+                            className="px-3 py-1 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded cursor-pointer"
+                          >
+                            Add
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {formulaCustomVariables.map((v) => {
+                          const isUsed = formulaValidation.detectedVariables.includes(v.code.toUpperCase());
+                          return (
+                            <div
+                              key={v.id}
+                              className={`inline-flex items-center rounded-md bg-white shadow-2xs overflow-hidden border ${
+                                isUsed ? 'border-emerald-300' : 'border-amber-300 border-dashed'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setFormulaCustomExpression((p) => (p.trim() ? `${p} + ${v.code}` : v.code))}
+                                className="px-2 py-0.5 font-mono font-bold text-indigo-900 hover:bg-indigo-50 text-[11px] cursor-pointer flex items-center gap-1"
+                                title={`${v.name} (Max ${v.maxMarks}M) — ${isUsed ? 'Used in formula' : 'Unused: click to insert'}`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${isUsed ? 'bg-emerald-500' : 'bg-amber-400'}`}
+                                />
+                                +{v.code} <span className="text-slate-400 font-normal">({v.maxMarks}M)</span>
+                                <span className={`text-[9px] font-sans font-black px-1 rounded ${
+                                  isUsed ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                                }`}>
+                                  {isUsed ? 'Used' : 'Unused'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCustomVariable(v.id)}
+                                className="px-1.5 py-0.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 text-[11px] font-bold cursor-pointer border-l border-slate-100"
+                                title={`Remove ${v.code}`}
+                              >
+                                &times;
+                              </button>
+                            </div>
+                          );
+                        })}
+                        {['MAX(, )', 'MIN(, )', 'AVG(, )', 'ROUND()'].map((fn) => (
+                          <button
+                            key={fn}
+                            type="button"
+                            onClick={() => setFormulaCustomExpression((p) => p + ' ' + fn)}
+                            className="px-2 py-0.5 rounded bg-slate-100 border border-slate-300 hover:border-indigo-400 font-mono text-[11px] font-bold text-slate-700 cursor-pointer"
+                          >
+                            +{fn}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-slate-700">Enter / Edit Mathematical Formula:</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleValidateFormulaServer()}
+                          disabled={validatingFormula}
+                          className="text-[11px] font-bold px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-2xs disabled:opacity-50"
+                        >
+                          {validatingFormula ? 'Validating…' : '✓ Validate Formula'}
+                        </button>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={formulaCustomExpression}
+                        onChange={(e) => setFormulaCustomExpression(e.target.value)}
+                        className={`w-full p-2.5 font-mono text-xs font-bold text-slate-900 bg-white rounded-lg border outline-none focus:ring-2 ${
+                          formulaValidation.valid
+                            ? 'border-emerald-300 focus:ring-emerald-300'
+                            : 'border-rose-300 focus:ring-rose-300'
+                        }`}
+                        placeholder="e.g. 0.8 * MAX((MID1 + ASGN1)/2, (MID2 + ASGN2)/2) + 0.2 * MIN((MID1 + ASGN1)/2, (MID2 + ASGN2)/2)"
+                      />
+                    </div>
+
+                    {/* Compact Live Validation & Taken Component Usage Strip */}
+                    <div className={`px-3 py-2 rounded-lg border text-[11px] space-y-1 ${
+                      formulaValidation.valid
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        : 'bg-rose-50 border-rose-200 text-rose-900'
+                    }`}>
+                      {formulaValidation.valid ? (
+                        <>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-bold">
+                              ✓ Valid Expression &bull; Using {formulaValidation.detectedVariables.length}/{formulaCustomVariables.length} Components ({formulaValidation.detectedVariables.join(', ') || 'None'})
+                            </span>
+                            <span className="font-mono font-black bg-white px-2 py-0.5 rounded border border-emerald-300">
+                              Dry-Run: {formulaValidation.sampleResult} / {formulaMaxInternal}M
+                            </span>
+                          </div>
+                          {formulaValidation.unusedVariables.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 text-amber-800 bg-amber-50/90 px-2 py-1 rounded border border-amber-200">
+                              <span className="font-bold">⚠ Unused Components:</span>
+                              {formulaValidation.unusedVariables.map((u) => (
+                                <button
+                                  key={u}
+                                  type="button"
+                                  onClick={() => setFormulaCustomExpression((p) => (p.trim() ? `${p} + ${u}` : u))}
+                                  className="px-1.5 py-0.2 rounded bg-white border border-amber-300 hover:bg-amber-100 font-mono font-bold text-[10px] cursor-pointer"
+                                  title={`Insert ${u} into formula`}
+                                >
+                                  +{u}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+                          <span className="font-bold font-mono">{formulaValidation.error}</span>
+                          {formulaValidation.unknownTokens.map((tok) => (
                             <button
                               key={tok}
                               type="button"
-                              onClick={() => setFormulaCustomExpression((p) => p + ' ' + tok)}
-                              className="px-2 py-1 rounded bg-white border border-slate-300 hover:border-indigo-400 font-mono font-bold text-indigo-900 cursor-pointer text-xs"
+                              onClick={() => handleAddCustomVariable(tok, tok, 20)}
+                              className="px-2 py-0.5 rounded bg-rose-600 text-white font-bold text-[10px] cursor-pointer"
                             >
-                              +{tok}
+                              + Add &apos;{tok}&apos;
                             </button>
                           ))}
                         </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">
-                          Mathematical Expression Formula:
-                        </label>
-                        <textarea
-                          rows={3}
-                          value={formulaCustomExpression}
-                          onChange={(e) => setFormulaCustomExpression(e.target.value)}
-                          className="w-full p-3 font-mono text-xs font-bold text-slate-900 bg-white rounded-xl border border-indigo-300 outline-none focus:ring-2 focus:ring-indigo-400"
-                          placeholder="e.g. 0.8 * MAX((MID1 + ASGN1)/2, (MID2 + ASGN2)/2) + 0.2 * MIN((MID1 + ASGN1)/2, (MID2 + ASGN2)/2)"
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {/* FORMULA MATH PREVIEW BADGE */}
-                  <div className="p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                    <div>
-                      <span className="text-[10px] font-black uppercase text-indigo-900 tracking-wider">
-                        Generated Mathematical Formula:
-                      </span>
-                      <p className="font-mono font-bold text-indigo-950 mt-0.5 text-xs">
-                        {generateFormulaPreview(
-                          formulaArchitecture === 'CYCLE_BASED'
-                            ? { architecture: 'CYCLE_BASED', cycles: formulaCycles, cycleAggregation: formulaCycleAggregation }
-                            : formulaArchitecture === 'FLAT_POOL'
-                            ? { architecture: 'FLAT_POOL', flatItems: formulaFlatItems, flatRule: formulaFlatRule, flatBestCount: formulaFlatBestCount }
-                            : formulaArchitecture === 'CUSTOM_EXPRESSION'
-                            ? { architecture: 'CUSTOM_EXPRESSION', customExpression: formulaCustomExpression, flatItems: formulaFlatItems }
-                            : formulaComponents,
-                          parseFloat(formulaMaxInternal) || 40
-                        )}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-3">
-                      <div className="text-right">
-                        <span className="text-[10px] uppercase font-bold text-slate-500">Internal Max Scale</span>
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="number"
-                            value={formulaMaxInternal}
-                            onChange={(e) => setFormulaMaxInternal(e.target.value)}
-                            className="w-16 px-2 py-0.5 text-center font-black rounded border border-indigo-300 bg-white text-indigo-900 text-xs"
-                          />
-                          <span className="text-slate-500 font-bold">Marks</span>
-                        </div>
-                      </div>
-
-                      <div className="text-right">
-                        <span className="text-[10px] uppercase font-bold text-slate-500">Pass Cutoff</span>
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="number"
-                            value={formulaMinPassPct}
-                            onChange={(e) => setFormulaMinPassPct(e.target.value)}
-                            className="w-14 px-2 py-0.5 text-center font-black rounded border border-slate-300 bg-white text-slate-900 text-xs"
-                          />
-                          <span className="text-slate-500 font-bold">%</span>
-                        </div>
-                      </div>
+                      )}
                     </div>
                   </div>
+                )}
+
+                {/* Generated Formula Preview Strip + Enter/Edit Action */}
+                <div className="px-3 py-2 rounded-lg bg-indigo-50/60 border border-indigo-200 text-[11px] flex items-center justify-between gap-2">
+                  <div className="font-mono font-bold text-indigo-950 truncate" title={generateFormulaPreview(
+                    formulaArchitecture === 'CYCLE_BASED'
+                      ? { architecture: 'CYCLE_BASED', cycles: formulaCycles, cycleAggregation: formulaCycleAggregation }
+                      : formulaArchitecture === 'FLAT_POOL'
+                      ? { architecture: 'FLAT_POOL', flatItems: formulaFlatItems, flatRule: formulaFlatRule, flatBestCount: formulaFlatBestCount }
+                      : formulaArchitecture === 'CUSTOM_EXPRESSION'
+                      ? { architecture: 'CUSTOM_EXPRESSION', customExpression: formulaCustomExpression, flatItems: formulaFlatItems }
+                      : formulaComponents,
+                    parseFloat(formulaMaxInternal) || 40
+                  )}>
+                    <span className="text-indigo-700 uppercase font-sans font-black mr-1.5">Formula:</span>
+                    {generateFormulaPreview(
+                      formulaArchitecture === 'CYCLE_BASED'
+                        ? { architecture: 'CYCLE_BASED', cycles: formulaCycles, cycleAggregation: formulaCycleAggregation }
+                        : formulaArchitecture === 'FLAT_POOL'
+                        ? { architecture: 'FLAT_POOL', flatItems: formulaFlatItems, flatRule: formulaFlatRule, flatBestCount: formulaFlatBestCount }
+                        : formulaArchitecture === 'CUSTOM_EXPRESSION'
+                        ? { architecture: 'CUSTOM_EXPRESSION', customExpression: formulaCustomExpression, flatItems: formulaFlatItems }
+                        : formulaComponents,
+                      parseFloat(formulaMaxInternal) || 40
+                    )}
+                  </div>
+                  {formulaArchitecture !== 'CUSTOM_EXPRESSION' && (
+                    <button
+                      type="button"
+                      onClick={handleEditAsCustomFormula}
+                      className="shrink-0 px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-sans font-bold text-[11px] cursor-pointer shadow-2xs"
+                    >
+                      ✏️ Enter / Edit Formula
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* 2. EXTERNAL (SEE) & OVERALL PASS RULES CARD (COMPACT) */}
+              <div className="p-4 rounded-xl border border-emerald-200 bg-white space-y-3 shadow-2xs">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                  <span className="text-xs font-black text-slate-900 uppercase tracking-wide">
+                    2. External (SEE) & Aggregate Pass Rules
+                  </span>
+                  <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                    /{formulaMaxInternal} CIE + /{formulaMaxExternal} SEE = /{formulaMaxTotal} Total
+                  </span>
                 </div>
 
-                {/* STEP 3: SEMESTER END EXAMINATION (SEE) & AGGREGATE PASS RULES */}
-                <div className="p-5 rounded-xl border border-emerald-200 bg-linear-to-b from-emerald-50/30 to-white space-y-4 shadow-2xs">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-emerald-200 gap-3">
-                    <div>
-                      <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                        <span>🏛️</span> Semester End Examination (SEE) & Overall Pass Scheme
-                      </h4>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Configure external theory/practical paper maximum marks, dynamic pass cutoffs, and aggregate degree pass strategies.
-                      </p>
-                    </div>
-
-                    <span className="text-xs font-mono font-bold px-2.5 py-1 rounded bg-emerald-100 text-emerald-800 border border-emerald-300">
-                      /{formulaMaxExternal} SEE + /{formulaMaxInternal} CIE = /{formulaMaxTotal} Total Marks
-                    </span>
-                  </div>
-
-                  {/* External SEE Inputs */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 bg-white rounded-xl border border-emerald-200 shadow-2xs">
-                    <Input
-                      label="Maximum External Marks (SEE Total)"
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 text-xs">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Ext Max (SEE)</label>
+                    <input
                       type="number"
                       min={1}
                       max={100}
                       value={formulaMaxExternal}
                       onChange={(e) => handleFormulaMaxExternalChange(e.target.value)}
-                      hint="Typically 60 (for 40 Int) or 70 (for 30 Int)"
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-900 text-center"
                     />
-                    <Input
-                      label="External Pass Target % (Completely Dynamic)"
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Ext Pass %</label>
+                    <input
                       type="number"
                       min={0}
                       max={100}
                       step="any"
                       value={formulaMinPassExternalPct}
                       onChange={(e) => handleFormulaExternalPassPctChange(e.target.value)}
-                      hint="e.g. 35% target &rarr; auto-calculates cutoff marks"
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-900 text-center"
                     />
-                    <Input
-                      label="External Minimum Pass Cutoff Marks"
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Ext Min Marks</label>
+                    <input
                       type="number"
                       min={0}
                       max={100}
                       step="any"
                       value={formulaMinPassExternal}
                       onChange={(e) => handleFormulaExternalMarksChange(e.target.value)}
-                      hint="Changing marks auto-updates pass %"
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-900 text-center"
                     />
                   </div>
-
-                  {/* Total Aggregate & Evaluation Strategy */}
-                  <div className="p-3.5 bg-white rounded-xl border border-purple-200 space-y-3 shadow-2xs">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">Combined Total Scale</label>
-                        <div className="w-full px-3 py-2 rounded-lg text-xs bg-slate-100 border border-slate-300 font-black text-slate-900 font-mono">
-                          {formulaMaxTotal} Total Marks ({formulaMaxInternal} Int + {formulaMaxExternal} Ext)
-                        </div>
-                        <p className="text-[10px] text-slate-400 mt-1">Strict sum of CIE + SEE</p>
-                      </div>
-
-                      <Input
-                        label="Total Pass Target % (Completely Dynamic)"
-                        type="number"
-                        min={0}
-                        max={100}
-                        step="any"
-                        value={formulaMinPassTotalPct}
-                        onChange={(e) => setFormulaMinPassTotalPct(e.target.value)}
-                        hint="Typically 40% aggregate required to pass course"
-                      />
-
-                      <Input
-                        label="Min Total Pass Cutoff Marks"
-                        type="number"
-                        min={0}
-                        max={100}
-                        step="any"
-                        value={formulaMinPassTotal}
-                        onChange={(e) => setFormulaMinPassTotal(e.target.value)}
-                        hint="Auto-calculated from target percentage"
-                      />
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Total Scale</label>
+                    <div className="w-full px-2 py-1.5 rounded-lg bg-slate-100 border border-slate-200 font-black text-slate-900 text-center font-mono">
+                      {formulaMaxTotal}M
                     </div>
-
-                    {/* Pass Strategy Cards */}
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        Evaluation Pass Strategy Scheme
-                      </label>
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                        {PASS_STRATEGIES.map((s) => (
-                          <label
-                            key={s.value}
-                            className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer transition-all ${
-                              formulaPassStrategy === s.value
-                                ? 'border-purple-500 bg-purple-50/40 shadow-2xs ring-2 ring-purple-300'
-                                : 'border-slate-200 bg-white hover:bg-slate-50'
-                            }`}
-                          >
-                            <input
-                              type="radio"
-                              name="formulaPassStrategy"
-                              checked={formulaPassStrategy === s.value}
-                              onChange={() => setFormulaPassStrategy(s.value)}
-                              className="mt-0.5"
-                            />
-                            <div>
-                              <p className="text-xs font-bold text-slate-900">{s.label}</p>
-                              <p className="text-[11px] text-slate-500 mt-0.5">{s.description}</p>
-                            </div>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-4 pt-1">
-                      <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formulaRequireExternalPass}
-                          onChange={(e) => setFormulaRequireExternalPass(e.target.checked)}
-                          className="rounded border-slate-300"
-                        />
-                        Mandatory External Minimum Pass (Candidate MUST score &ge; {formulaMinPassExternal} marks in SEE)
-                      </label>
-                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Total Pass %</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="any"
+                      value={formulaMinPassTotalPct}
+                      onChange={(e) => setFormulaMinPassTotalPct(e.target.value)}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-900 text-center"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Total Min Marks</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="any"
+                      value={formulaMinPassTotal}
+                      onChange={(e) => setFormulaMinPassTotal(e.target.value)}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-900 text-center"
+                    />
                   </div>
                 </div>
 
-                {/* STEP 4: INTERACTIVE LIVE TESTER / PLAYGROUND */}
-                <div className="p-5 rounded-xl border border-sky-200 bg-linear-to-b from-sky-50/30 to-white space-y-4 shadow-2xs">
-                  <div className="flex items-center justify-between pb-2 border-b border-sky-200">
-                    <div>
-                      <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                        <span>🧪</span> Interactive Live Tester (Test Your Dynamic Formula Now)
-                      </h4>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Type candidate sample marks below to see instant mathematical resolution and step-by-step scoring.
-                      </p>
-                    </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-bold text-slate-500 uppercase mr-1">Pass Strategy:</span>
+                    {PASS_STRATEGIES.map((s) => (
+                      <button
+                        key={s.value}
+                        type="button"
+                        onClick={() => setFormulaPassStrategy(s.value)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-all ${
+                          formulaPassStrategy === s.value
+                            ? 'bg-purple-600 text-white shadow-2xs'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                        title={s.description}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
 
-                    <span className="text-xs font-mono font-bold px-2.5 py-1 rounded bg-sky-100 text-sky-800 border border-sky-300">
-                      Live Playground
+                  <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={formulaRequireExternalPass}
+                      onChange={(e) => setFormulaRequireExternalPass(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    Mandatory SEE &ge; {formulaMinPassExternal}M
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            {/* RIGHT COLUMN (5/12): SINGLE-EYE LIVE SIMULATOR & OUTCOME */}
+            <div className="xl:col-span-5 xl:sticky xl:top-4 space-y-3">
+              <div className="p-4 rounded-xl border border-sky-200 bg-linear-to-b from-sky-50/40 via-white to-indigo-50/30 space-y-3.5 shadow-2xs">
+                {/* Header + Overall Pass Badge */}
+                <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-sky-200/70">
+                  <div>
+                    <span className="text-[10px] font-black uppercase tracking-wider text-sky-800 block">
+                      Live Formula Simulator
+                    </span>
+                    <p className="text-[11px] text-slate-500">
+                      Edit marks below to verify instant calculation
+                    </p>
+                  </div>
+                  <span
+                    className={`text-xs font-black px-3 py-1 rounded-full border shadow-2xs ${
+                      formulaPlaygroundResult.total.overallPass
+                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                        : 'bg-rose-100 text-rose-800 border-rose-300'
+                    }`}
+                  >
+                    {formulaPlaygroundResult.total.overallPass ? '✓ PASS' : '✕ FAIL'}
+                  </span>
+                </div>
+
+                {/* 3-Step Score Summary Strip */}
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="p-2.5 rounded-lg bg-sky-50 border border-sky-200">
+                    <span className="text-[10px] font-bold text-sky-800 uppercase block">Internal</span>
+                    <span className="font-mono font-black text-slate-900 text-base">
+                      {formulaPlaygroundResult.finalMarks}
+                      <span className="text-[11px] text-slate-500 font-normal">/{formulaPlaygroundResult.targetMax}</span>
+                    </span>
+                    <span className={`block text-[9px] font-black mt-0.5 ${formulaPlaygroundResult.isPass ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {formulaPlaygroundResult.isPass ? 'PASS' : 'FAIL'} (&ge;{formulaPlaygroundResult.minPass}M)
                     </span>
                   </div>
 
-                  {/* Dynamic Inputs for Active Assessment Architecture */}
+                  <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200">
+                    <span className="text-[10px] font-bold text-emerald-800 uppercase block">External</span>
+                    <span className="font-mono font-black text-slate-900 text-base">
+                      {formulaPlaygroundResult.external.marks}
+                      <span className="text-[11px] text-slate-500 font-normal">/{formulaPlaygroundResult.external.max}</span>
+                    </span>
+                    <span className={`block text-[9px] font-black mt-0.5 ${formulaPlaygroundResult.external.isPass ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {formulaPlaygroundResult.external.isPass ? 'PASS' : 'FAIL'} (&ge;{formulaPlaygroundResult.external.minPass}M)
+                    </span>
+                  </div>
+
+                  <div className="p-2.5 rounded-lg bg-purple-50 border border-purple-200">
+                    <span className="text-[10px] font-bold text-purple-800 uppercase block">Total</span>
+                    <span className="font-mono font-black text-purple-950 text-base">
+                      {formulaPlaygroundResult.total.marks}
+                      <span className="text-[11px] text-slate-500 font-normal">/{formulaPlaygroundResult.total.max}</span>
+                    </span>
+                    <span className={`block text-[9px] font-black mt-0.5 ${formulaPlaygroundResult.total.isPass ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {formulaPlaygroundResult.total.isPass ? 'PASS' : 'FAIL'} (&ge;{formulaPlaygroundResult.total.minPass}M)
+                    </span>
+                  </div>
+                </div>
+
+                {/* Live Sample Inputs (Compact) */}
+                <div className="p-3 rounded-lg bg-white border border-slate-200 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-black text-slate-600 uppercase">Sample Student Marks</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-bold text-emerald-800">SEE Score:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={parseFloat(formulaMaxExternal) || 60}
+                        value={formulaTestExternal}
+                        onChange={(e) => setFormulaTestExternal(e.target.value)}
+                        className="w-14 px-1.5 py-0.5 rounded border border-emerald-300 bg-emerald-50/40 font-mono font-bold text-xs text-slate-900 text-center"
+                      />
+                      <span className="text-[10px] text-slate-500 font-bold">/{formulaMaxExternal}</span>
+                    </div>
+                  </div>
+
                   {formulaArchitecture === 'CYCLE_BASED' && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {formulaCycles.map((cycle, cIdx) => (
-                        <div
-                          key={cycle.id || cIdx}
-                          className="p-3.5 bg-white rounded-xl border border-indigo-200 shadow-2xs space-y-2.5"
-                        >
-                          <div className="flex items-center justify-between border-b border-indigo-100 pb-1.5">
-                            <span className="text-xs font-black text-indigo-950">
-                              {cycle.name} (Inside: {cycle.combinationRule})
-                            </span>
-                            <span className="text-[11px] font-mono font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200">
-                              Live Cycle Score: {(formulaPlaygroundResult.breakdown[cIdx]?.scaledScore ?? 0).toFixed(2)}M
+                        <div key={cycle.id || cIdx} className="p-2 rounded border border-slate-200 bg-slate-50/60 space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-bold text-indigo-950 truncate">{cycle.name}</span>
+                            <span className="font-mono font-bold text-indigo-700">
+                              {(formulaPlaygroundResult.breakdown[cIdx]?.scaledScore ?? 0).toFixed(1)}M
                             </span>
                           </div>
-
-                          <div className="grid grid-cols-2 gap-2 text-xs">
+                          <div className="grid grid-cols-2 gap-1.5">
                             {(cycle.assessments || []).map((item: CycleAssessmentItem) => {
                               const val = formulaCycleInputs[cycle.id]?.[item.id] ?? '';
                               return (
-                                <div key={item.id} className="space-y-1">
-                                  <label className="block text-[10px] font-bold text-slate-500">
-                                    {item.name} ({item.code})
-                                  </label>
-                                  <div className="flex items-center gap-1">
+                                <div key={item.id}>
+                                  <label className="block text-[9px] font-bold text-slate-500 truncate">{item.code}</label>
+                                  <div className="flex items-center gap-0.5">
                                     <input
                                       type="number"
                                       min={0}
                                       max={item.maxMarks}
                                       value={val}
                                       onChange={(e) => handleCycleTestInputChange(cycle.id, item.id, e.target.value)}
-                                      placeholder="Score"
-                                      className="w-full px-2 py-1 rounded border border-slate-300 text-xs font-bold text-slate-900 text-center outline-none focus:border-indigo-500"
+                                      className="w-full px-1 py-0.5 rounded border border-slate-300 bg-white text-xs font-bold text-center"
                                     />
-                                    <span className="text-slate-400 text-xs font-bold">/{item.maxMarks}</span>
+                                    <span className="text-[9px] text-slate-400">/{item.maxMarks}</span>
                                   </div>
                                 </div>
                               );
@@ -3319,15 +3749,38 @@ export default function RegulationMarksPage() {
                     </div>
                   )}
 
+                  {formulaArchitecture === 'CUSTOM_EXPRESSION' && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {formulaCustomVariables.map((v) => {
+                        const val = formulaCustomInputs[v.code] ?? '';
+                        return (
+                          <div key={v.id} className="p-2 rounded border border-indigo-100 bg-indigo-50/30 space-y-1">
+                            <span className="font-mono font-bold text-[10px] text-indigo-900 block truncate">{v.code}</span>
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                min={0}
+                                max={v.maxMarks}
+                                value={val}
+                                onChange={(e) => handleCustomTestInputChange(v.code, e.target.value)}
+                                placeholder={String(Math.round(v.maxMarks * 0.75))}
+                                className="w-full px-1.5 py-0.5 rounded border border-slate-300 bg-white text-xs font-bold text-center"
+                              />
+                              <span className="text-[10px] text-slate-400">/{v.maxMarks}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {formulaArchitecture === 'FLAT_POOL' && (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                       {formulaFlatItems.map((item) => {
                         const val = formulaFlatInputs[item.id] ?? '';
                         return (
-                          <div key={item.id} className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-1">
-                            <label className="block text-[10px] font-bold text-slate-700 truncate" title={item.name}>
-                              {item.name}
-                            </label>
+                          <div key={item.id} className="p-2 rounded border border-slate-200 bg-slate-50/50 space-y-1">
+                            <span className="text-[10px] font-bold text-slate-700 block truncate">{item.name}</span>
                             <div className="flex items-center gap-1">
                               <input
                                 type="number"
@@ -3335,10 +3788,9 @@ export default function RegulationMarksPage() {
                                 max={item.maxMarks}
                                 value={val}
                                 onChange={(e) => handleFlatTestInputChange(item.id, e.target.value)}
-                                placeholder="Score"
-                                className="w-full px-2 py-1 rounded border border-slate-300 text-xs font-bold text-slate-900 text-center outline-none focus:border-indigo-500"
+                                className="w-full px-1.5 py-0.5 rounded border border-slate-300 bg-white text-xs font-bold text-center"
                               />
-                              <span className="text-slate-400 text-xs font-bold">/{item.maxMarks}</span>
+                              <span className="text-[10px] text-slate-400">/{item.maxMarks}</span>
                             </div>
                           </div>
                         );
@@ -3347,41 +3799,28 @@ export default function RegulationMarksPage() {
                   )}
 
                   {formulaArchitecture === 'BUCKET_BASED' && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-2">
                       {formulaComponents.map((comp) => (
-                        <div
-                          key={comp.id}
-                          className="p-3.5 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-2.5"
-                        >
-                          <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
-                            <span className="text-xs font-black text-slate-900">
-                              {comp.name} ({comp.count} Instances)
-                            </span>
-                            <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200">
-                              /{comp.scaledMaxMarks} Marks
-                            </span>
+                        <div key={comp.id} className="p-2 rounded border border-slate-200 bg-slate-50/50 space-y-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-bold text-slate-800">{comp.name}</span>
+                            <span className="font-mono text-indigo-700 font-bold">/{comp.scaledMaxMarks}M</span>
                           </div>
-
-                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          <div className="grid grid-cols-3 gap-1.5">
                             {Array.from({ length: comp.count }).map((_, instIdx) => {
                               const val = formulaTestInputs[comp.id]?.[instIdx] ?? '';
                               return (
-                                <div key={instIdx} className="space-y-1">
-                                  <label className="block text-[10px] font-bold text-slate-500">
-                                    {comp.name.includes('Mid') ? `Mid ${instIdx + 1}` : `${comp.code} ${instIdx + 1}`}
-                                  </label>
-                                  <div className="flex items-center gap-1">
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      max={comp.maxMarksPerInstance}
-                                      value={val}
-                                      onChange={(e) => handleFormulaTestInputChange(comp.id, instIdx, e.target.value)}
-                                      placeholder="Score"
-                                      className="w-full px-2 py-1 rounded border border-slate-300 text-xs font-bold text-slate-900 text-center outline-none focus:border-indigo-500"
-                                    />
-                                    <span className="text-slate-400 text-xs font-bold">/{comp.maxMarksPerInstance}</span>
-                                  </div>
+                                <div key={instIdx} className="flex items-center gap-0.5">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={comp.maxMarksPerInstance}
+                                    value={val}
+                                    onChange={(e) => handleFormulaTestInputChange(comp.id, instIdx, e.target.value)}
+                                    placeholder={`#${instIdx + 1}`}
+                                    className="w-full px-1 py-0.5 rounded border border-slate-300 bg-white text-xs font-bold text-center"
+                                  />
+                                  <span className="text-[9px] text-slate-400">/{comp.maxMarksPerInstance}</span>
                                 </div>
                               );
                             })}
@@ -3390,178 +3829,30 @@ export default function RegulationMarksPage() {
                       ))}
                     </div>
                   )}
-
-                  {/* Candidate External SEE Test Input */}
-                  <div className="p-3.5 bg-emerald-50/60 rounded-xl border border-emerald-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="space-y-0.5">
-                      <span className="text-xs font-black text-emerald-950 flex items-center gap-1.5">
-                        <span>🏛️</span> Candidate Semester End Examination (SEE) Theory Paper Score
-                      </span>
-                      <p className="text-[11px] text-emerald-800">
-                        Enter candidate marks scored in external paper to test full 3-step course pass / fail evaluation.
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <label className="text-xs font-bold text-slate-700">SEE Score:</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={parseFloat(formulaMaxExternal) || 60}
-                        value={formulaTestExternal}
-                        onChange={(e) => setFormulaTestExternal(e.target.value)}
-                        placeholder="Marks"
-                        className="w-20 px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white font-mono font-bold text-sm text-slate-900 text-center outline-none focus:ring-2 focus:ring-emerald-400"
-                      />
-                      <span className="text-xs font-bold text-slate-600">/{formulaMaxExternal} Marks</span>
-                    </div>
-                  </div>
-
-                  {/* LIVE REAL-TIME CALCULATION RESULTS CARDS (CIE, SEE & TOTAL AGGREGATE) */}
-                  <div className="p-4 rounded-xl border border-indigo-200 bg-linear-to-b from-indigo-50/50 via-white to-sky-50/30 space-y-4 shadow-2xs">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-indigo-200/60 pb-3">
-                      <div>
-                        <span className="text-[10px] font-black uppercase tracking-wider text-indigo-800">
-                          Evaluated Live Outcome (Complete Assessment Scheme)
-                        </span>
-                        <h4 className="text-base font-black text-slate-900 mt-0.5 flex items-center gap-2">
-                          <span>Overall Assessment Result:</span>
-                          <span
-                            className={`text-xs font-black px-3 py-1 rounded-full border shadow-2xs ${
-                              formulaPlaygroundResult.total.overallPass
-                                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                : 'bg-rose-100 text-rose-800 border-rose-300'
-                            }`}
-                          >
-                            {formulaPlaygroundResult.total.overallPass ? '✓ CANDIDATE PASSED' : '✕ CANDIDATE FAILED'}
-                          </span>
-                        </h4>
-                        <p className="text-xs text-slate-600 mt-0.5">
-                          {formulaPlaygroundResult.total.overallReason}
-                        </p>
-                      </div>
-
-                      <div className="text-right text-xs">
-                        <span className="text-slate-500 font-semibold">Aggregate Strategy:</span>
-                        <p className="font-mono font-bold text-purple-900">
-                          {PASS_STRATEGIES.find((s) => s.value === formulaPassStrategy)?.label || formulaPassStrategy}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* 3 Step Visual Metric Cards */}
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                      {/* Step 1: Internal CIE Result */}
-                      <div className="p-3 rounded-xl bg-sky-50/80 border border-sky-200 space-y-1">
-                        <span className="text-[10px] font-bold text-sky-800 uppercase tracking-wider">
-                          1. Internal CIE Result
-                        </span>
-                        <p className="font-mono font-black text-slate-900 text-lg">
-                          {formulaPlaygroundResult.finalMarks}{' '}
-                          <span className="text-xs text-slate-500 font-normal">/{formulaPlaygroundResult.targetMax} Marks</span>
-                        </p>
-                        <p className="text-[11px] font-semibold flex items-center gap-1.5">
-                          <span
-                            className={`px-1.5 py-0.2 rounded text-[10px] font-black ${
-                              formulaPlaygroundResult.isPass
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-rose-100 text-rose-800'
-                            }`}
-                          >
-                            {formulaPlaygroundResult.isPass ? 'PASSED CUTOFF' : 'FAILED CUTOFF'}
-                          </span>
-                          <span className="text-slate-500 text-[10px]">(&ge; {formulaPlaygroundResult.minPass}M / {formulaPlaygroundResult.minPassPct}%)</span>
-                        </p>
-                      </div>
-
-                      {/* Step 2: External SEE Result */}
-                      <div className="p-3 rounded-xl bg-emerald-50/80 border border-emerald-200 space-y-1">
-                        <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider">
-                          2. External SEE Result
-                        </span>
-                        <p className="font-mono font-black text-slate-900 text-lg">
-                          {formulaPlaygroundResult.external.marks}{' '}
-                          <span className="text-xs text-slate-500 font-normal">/{formulaPlaygroundResult.external.max} Marks</span>
-                        </p>
-                        <p className="text-[11px] font-semibold flex items-center gap-1.5">
-                          <span
-                            className={`px-1.5 py-0.2 rounded text-[10px] font-black ${
-                              formulaPlaygroundResult.external.isPass
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-rose-100 text-rose-800'
-                            }`}
-                          >
-                            {formulaPlaygroundResult.external.isPass ? 'PASSED CUTOFF' : 'FAILED CUTOFF'}
-                          </span>
-                          <span className="text-slate-500 text-[10px]">(&ge; {formulaPlaygroundResult.external.minPass}M / {formulaPlaygroundResult.external.minPassPct}%)</span>
-                        </p>
-                      </div>
-
-                      {/* Step 3: Combined Total Aggregate */}
-                      <div className="p-3 rounded-xl bg-purple-50/80 border border-purple-200 space-y-1">
-                        <span className="text-[10px] font-bold text-purple-800 uppercase tracking-wider">
-                          3. Total Aggregate Score
-                        </span>
-                        <p className="font-mono font-black text-purple-950 text-lg">
-                          {formulaPlaygroundResult.total.marks}{' '}
-                          <span className="text-xs text-slate-500 font-normal">/{formulaPlaygroundResult.total.max} Marks</span>
-                        </p>
-                        <p className="text-[11px] font-semibold flex items-center gap-1.5">
-                          <span
-                            className={`px-1.5 py-0.2 rounded text-[10px] font-black ${
-                              formulaPlaygroundResult.total.isPass
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-rose-100 text-rose-800'
-                            }`}
-                          >
-                            {formulaPlaygroundResult.total.isPass ? 'PASSED AGGREGATE' : 'BELOW AGGREGATE'}
-                          </span>
-                          <span className="text-slate-500 text-[10px]">(&ge; {formulaPlaygroundResult.total.minPass}M / {formulaPlaygroundResult.total.minPassPct}%)</span>
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Step-by-Step Breakdown for Each Component */}
-                    <div className="space-y-1.5 text-xs font-mono pt-1">
-                      <span className="text-[10px] font-bold text-slate-500 uppercase font-sans">
-                        Internal Assessment Step-by-Step Math Resolution:
-                      </span>
-                      {formulaPlaygroundResult.breakdown.map((b) => (
-                        <div
-                          key={b.componentId}
-                          className="flex flex-col sm:flex-row sm:items-center justify-between p-2 rounded bg-white border border-slate-200 gap-2"
-                        >
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-slate-900">{b.name}:</span>
-                            <span className="text-slate-600 text-[11px]">{b.step}</span>
-                          </div>
-                          <span className="font-bold text-indigo-900 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200 text-right">
-                            {b.scaledScore.toFixed(2)} / {b.scaledMax}M
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
                 </div>
 
-                {/* STEP 4: SAVE ACTION */}
-                <div className="flex items-center justify-end gap-3 pt-2">
-                  <Button
-                    variant="primary"
-                    size="md"
-                    onClick={() => void handleSaveFormulaFromPlayground()}
-                    disabled={savingFormula}
-                    className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center gap-2 shadow-xs cursor-pointer px-6"
-                  >
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />
-                    </svg>
-                    {savingFormula ? 'Saving Custom Formula…' : 'Save Custom Formula to Target Scope'}
-                  </Button>
+                {/* Compact Step-by-Step Math Resolution */}
+                <div className="space-y-1 text-[11px] font-mono">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase font-sans block">
+                    Math Breakdown:
+                  </span>
+                  {formulaPlaygroundResult.breakdown.map((b) => (
+                    <div key={b.componentId} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-white border border-slate-200">
+                      <span className="text-slate-700 truncate" title={b.step}>
+                        <strong className="text-slate-900">{b.name}:</strong> {b.step}
+                      </span>
+                      <span className="font-bold text-indigo-900 shrink-0">
+                        {b.scaledScore.toFixed(2)}/{b.scaledMax}M
+                      </span>
+                    </div>
+                  ))}
+                  <p className="text-[11px] font-sans text-slate-600 pt-1">
+                    {formulaPlaygroundResult.total.overallReason}
+                  </p>
                 </div>
               </div>
-            </CardBody>
-          </Card>
+            </div>
+          </div>
         </div>
       )}
 

@@ -1866,6 +1866,12 @@ export const api = {
   simulateRegulationMarksCalculation(data: RegulationMarksSimulationDto) {
     return this.simulateRegulationInternalCalculation(data);
   },
+  validateRegulationMarksFormula(data: { expression: string; variables?: Record<string, number> }) {
+    return request<{ valid: boolean; error?: string; result?: number }>('/settings/regulation-marks/validate-formula', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
   getRegulationMarksHistory(params?: { regulationCode?: string; action?: string; limit?: number }) {
     const q = new URLSearchParams();
     if (params?.regulationCode) q.set('regulationCode', params.regulationCode);

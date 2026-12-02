@@ -1008,10 +1008,25 @@ class RegulationInternalSettingsService {
     targetEntity.includeAssignments = Boolean(dto.includeAssignments);
     targetEntity.assignmentMarks = Number(dto.assignmentMarks ?? 0);
     if (dto.evaluationComponents !== undefined) {
-      targetEntity.evaluationComponents =
-        dto.evaluationComponents === null
-          ? null
-          : (typeof dto.evaluationComponents === 'object' ? dto.evaluationComponents : targetEntity.evaluationComponents);
+      if (dto.evaluationComponents && typeof dto.evaluationComponents === 'object') {
+        if (dto.evaluationComponents.architecture === 'CUSTOM_EXPRESSION') {
+          const expr = dto.evaluationComponents.customExpression || dto.customFormula;
+          const vars = {};
+          if (Array.isArray(dto.evaluationComponents.customVariables)) {
+            dto.evaluationComponents.customVariables.forEach((v) => {
+              const k = (v.code || v.id || '').toUpperCase();
+              if (k) vars[k] = Number(v.maxMarks || 10);
+            });
+          }
+          const valRes = this.validateAndEvaluateFormula(expr, vars);
+          if (!valRes.valid) {
+            throw AppError.badRequest(`Invalid custom mathematical formula: ${valRes.error}`);
+          }
+        }
+        targetEntity.evaluationComponents = dto.evaluationComponents;
+      } else {
+        targetEntity.evaluationComponents = dto.evaluationComponents === null ? null : targetEntity.evaluationComponents;
+      }
     }
     if (dto.customFormula !== undefined) {
       targetEntity.customFormula = dto.customFormula || null;
@@ -1262,6 +1277,8 @@ class RegulationInternalSettingsService {
     let flatRule = 'AVERAGE_ALL';
     let flatBestCount = 3;
     let components = [];
+    let customExpression = null;
+    let customVariables = null;
 
     if (Array.isArray(componentsData)) {
       components = componentsData;
@@ -1274,6 +1291,8 @@ class RegulationInternalSettingsService {
       flatRule = componentsData.flatRule || 'AVERAGE_ALL';
       flatBestCount = Number(componentsData.flatBestCount ?? 3);
       components = Array.isArray(componentsData.components) ? componentsData.components : [];
+      customExpression = componentsData.customExpression || null;
+      customVariables = Array.isArray(componentsData.customVariables) ? componentsData.customVariables : null;
     }
 
     // -------------------------------------------------------------
@@ -1447,7 +1466,84 @@ class RegulationInternalSettingsService {
     }
 
     // -------------------------------------------------------------
-    // ARCHITECTURE 3: INDEPENDENT COMPONENT BUCKETS (Existing)
+    // ARCHITECTURE 3: CUSTOM MATH FORMULA EXPRESSION
+    // e.g. 0.8 * MAX((MID1 + ASGN1)/2, (MID2 + ASGN2)/2) + 0.2 * MIN((MID1 + ASGN1)/2, (MID2 + ASGN2)/2)
+    // -------------------------------------------------------------
+    if (architecture === 'CUSTOM_EXPRESSION' && (customExpression || config.customFormula)) {
+      const expr = customExpression || config.customFormula;
+      const vars = {};
+      const variableBreakdown = [];
+      const varDefinitions = (customVariables && customVariables.length > 0)
+        ? customVariables
+        : (flatItems || [
+            { code: 'MID1', name: 'Mid 1', maxMarks: 30 },
+            { code: 'ASGN1', name: 'Assignment 1', maxMarks: 10 },
+            { code: 'MID2', name: 'Mid 2', maxMarks: 30 },
+            { code: 'ASGN2', name: 'Assignment 2', maxMarks: 10 },
+            { code: 'PROJ', name: 'Project', maxMarks: 20 },
+          ]);
+
+      for (let i = 0; i < varDefinitions.length; i++) {
+        const vDef = varDefinitions[i];
+        const vKey = (vDef.code || vDef.id || `VAR${i + 1}`).toUpperCase();
+        const vMax = Number(vDef.maxMarks ?? 30);
+        let rawVal = null;
+        if (inputData && typeof inputData === 'object' && !Array.isArray(inputData)) {
+          rawVal = inputData[vKey] ?? inputData[vKey.toLowerCase()] ?? inputData[vDef.id] ?? inputData[vDef.name];
+        }
+        if (rawVal === null && Array.isArray(inputData)) {
+          rawVal = inputData[i];
+        }
+        const numVal = (rawVal !== null && rawVal !== undefined && !isNaN(Number(rawVal))) ? Math.min(Number(rawVal), vMax) : 0;
+        vars[vKey] = numVal;
+        vars[vKey.toLowerCase()] = numVal;
+        variableBreakdown.push({
+          code: vKey,
+          name: vDef.name || vKey,
+          score: numVal,
+          maxMarks: vMax,
+        });
+      }
+
+      const evalRes = this.validateAndEvaluateFormula(expr, vars);
+      if (!evalRes.valid) {
+        return {
+          marks: 0,
+          status: 'FAIL',
+          isPass: false,
+          targetMax,
+          minPass,
+          componentBreakdown: variableBreakdown,
+          formulaDescription: `Custom Formula [INVALID]: ${expr}`,
+          formulaStep: `Formula Evaluation Error: ${evalRes.error}`,
+          error: evalRes.error,
+        };
+      }
+
+      const unroundedMarks = evalRes.result;
+      let finalMarks = unroundedMarks;
+      if (rounding === RoundingRule.ROUND_NEAREST_INT) finalMarks = Math.round(unroundedMarks);
+      else if (rounding === RoundingRule.CEIL) finalMarks = Math.ceil(unroundedMarks);
+      else if (rounding === RoundingRule.FLOOR) finalMarks = Math.floor(unroundedMarks);
+      else finalMarks = Number(unroundedMarks.toFixed(2));
+
+      const isPass = finalMarks >= minPass;
+      const stepStr = `Expression: ${expr} | Inputs: [${variableBreakdown.map(v => `${v.code}=${v.score}`).join(', ')}] => Evaluated Score: ${finalMarks} / ${targetMax}`;
+
+      return {
+        marks: finalMarks,
+        status: isPass ? 'PASS' : 'FAIL',
+        isPass,
+        targetMax,
+        minPass,
+        componentBreakdown: variableBreakdown,
+        formulaDescription: `Custom Math Formula: ${expr}`,
+        formulaStep: stepStr,
+      };
+    }
+
+    // -------------------------------------------------------------
+    // ARCHITECTURE 4: INDEPENDENT COMPONENT BUCKETS (Existing)
     // -------------------------------------------------------------
 
     // inputData can be an object mapping componentId or lowercase code to entries,
@@ -1636,6 +1732,105 @@ class RegulationInternalSettingsService {
     }
 
     return { grade: 'E', gradeDescription: 'Pass', gradePoints: 5 };
+  }
+
+  validateAndEvaluateFormula(expr, vars = {}) {
+    if (!expr || typeof expr !== 'string' || !expr.trim()) {
+      return { valid: false, error: 'Formula expression cannot be empty' };
+    }
+
+    const trimmed = expr.trim();
+
+    // 1. Balanced parentheses
+    let depth = 0;
+    for (let i = 0; i < trimmed.length; i++) {
+      if (trimmed[i] === '(') depth++;
+      else if (trimmed[i] === ')') {
+        depth--;
+        if (depth < 0) return { valid: false, error: "Unexpected closing parenthesis ')' without matching '('" };
+      }
+    }
+    if (depth > 0) return { valid: false, error: `Missing ${depth} closing parenthesis ')'` };
+
+    // 2. Character whitelist (only math identifiers, numbers, operators, parens, commas, whitespace)
+    if (/[^a-zA-Z0-9_+\-*\/%(),.\s]/.test(trimmed)) {
+      return { valid: false, error: 'Expression contains disallowed characters or symbols' };
+    }
+
+    // 3. Extract identifiers and validate against allowed functions & variables
+    const builtins = [
+      'MAX', 'MIN', 'AVG', 'AVERAGE', 'SUM', 'ROUND', 'CEIL', 'FLOOR', 'ABS', 'SQRT',
+      'max', 'min', 'avg', 'average', 'sum', 'round', 'ceil', 'floor', 'abs', 'sqrt'
+    ];
+    const varKeys = Object.keys(vars);
+    const allowed = new Set([
+      ...builtins,
+      ...varKeys,
+      ...varKeys.map(k => k.toUpperCase()),
+      ...varKeys.map(k => k.toLowerCase())
+    ]);
+
+    const tokens = trimmed.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) || [];
+    const upperVarKeys = [...new Set(varKeys.map((k) => k.toUpperCase()))];
+    const usedSet = new Set();
+    for (const t of tokens) {
+      if (!allowed.has(t)) {
+        return {
+          valid: false,
+          error: `Unknown variable or function: '${t}'. Please define '${t}' in the assessment variables list.`,
+          unknownToken: t,
+        };
+      }
+      if (upperVarKeys.includes(t.toUpperCase())) {
+        usedSet.add(t.toUpperCase());
+      }
+    }
+    const usedVariables = Array.from(usedSet);
+    const unusedVariables = upperVarKeys.filter((k) => !usedSet.has(k));
+
+    // 4. Safe evaluation test
+    try {
+      const varArgNames = [];
+      const varArgVals = [];
+      const seenArg = new Set();
+      for (const k of varKeys) {
+        const numVal = Number(vars[k] ?? 10);
+        for (const variant of [k, k.toUpperCase(), k.toLowerCase()]) {
+          if (!seenArg.has(variant)) {
+            seenArg.add(variant);
+            varArgNames.push(variant);
+            varArgVals.push(numVal);
+          }
+        }
+      }
+      const fnArgs = [
+        'MAX', 'MIN', 'AVG', 'AVERAGE', 'SUM', 'ROUND', 'CEIL', 'FLOOR', 'ABS', 'SQRT',
+        'max', 'min', 'avg', 'average', 'sum', 'round', 'ceil', 'floor', 'abs', 'sqrt',
+        ...varArgNames
+      ];
+      const fnVals = [
+        Math.max, Math.min,
+        (...n) => (n.length ? n.reduce((a, b) => a + b, 0) / n.length : 0),
+        (...n) => (n.length ? n.reduce((a, b) => a + b, 0) / n.length : 0),
+        (...n) => n.reduce((a, b) => a + b, 0),
+        Math.round, Math.ceil, Math.floor, Math.abs, Math.sqrt,
+        Math.max, Math.min,
+        (...n) => (n.length ? n.reduce((a, b) => a + b, 0) / n.length : 0),
+        (...n) => (n.length ? n.reduce((a, b) => a + b, 0) / n.length : 0),
+        (...n) => n.reduce((a, b) => a + b, 0),
+        Math.round, Math.ceil, Math.floor, Math.abs, Math.sqrt,
+        ...varArgVals
+      ];
+
+      const fn = new Function(...fnArgs, 'return (' + trimmed + ');');
+      const res = fn(...fnVals);
+      if (typeof res !== 'number' || isNaN(res) || !isFinite(res)) {
+        return { valid: false, error: 'Formula did not evaluate to a valid finite number' };
+      }
+      return { valid: true, result: res, usedVariables, unusedVariables };
+    } catch (err) {
+      return { valid: false, error: `Syntax Error: ${err.message}` };
+    }
   }
 
   /**

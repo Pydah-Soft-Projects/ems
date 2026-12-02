@@ -256,6 +256,14 @@ function createSettingsRoutes(services) {
     }),
   );
 
+  router.post(
+    ['/regulation-internals/validate-formula', '/regulation-marks/validate-formula'],
+    asyncHandler(async (req, res) => {
+      const { expression, variables } = req.body ?? {};
+      res.json(services.regulationInternalSettings.validateAndEvaluateFormula(expression, variables));
+    }),
+  );
+
   return router;
 }
 

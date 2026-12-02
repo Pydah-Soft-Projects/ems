@@ -103,6 +103,22 @@ export interface FlatPoolItem {
   maxMarks: number;
 }
 
+export interface CustomFormulaVariable {
+  id: string;
+  name: string;
+  code: string;
+  maxMarks: number;
+  description?: string;
+}
+
+export const DEFAULT_CUSTOM_VARIABLES: CustomFormulaVariable[] = [
+  { id: 'v-mid1', name: 'Mid Examination 1', code: 'MID1', maxMarks: 30, description: 'First continuous mid theory exam' },
+  { id: 'v-asgn1', name: 'Assignment 1', code: 'ASGN1', maxMarks: 10, description: 'First periodic home assignment' },
+  { id: 'v-mid2', name: 'Mid Examination 2', code: 'MID2', maxMarks: 30, description: 'Second continuous mid theory exam' },
+  { id: 'v-asgn2', name: 'Assignment 2', code: 'ASGN2', maxMarks: 10, description: 'Second periodic home assignment' },
+  { id: 'v-proj', name: 'Course Project / Seminar', code: 'PROJ', maxMarks: 20, description: 'Mini project or seminar presentation' },
+];
+
 export interface EvaluationStructureConfig {
   architecture: EvaluationArchitecture;
   cycles?: EvaluationCycle[];
@@ -112,6 +128,7 @@ export interface EvaluationStructureConfig {
   flatBestCount?: number;
   components?: AssessmentComponent[];
   customExpression?: string;
+  customVariables?: CustomFormulaVariable[];
 }
 
 export interface RegulationCourseSetting {
