@@ -30,6 +30,11 @@ import {
   Users,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ShieldCheck,
+  Wallet,
+  Trophy,
+  FileSpreadsheet,
   LogOut,
   type LucideIcon,
 } from 'lucide-react';
@@ -68,6 +73,17 @@ const iconMap: Record<string, LucideIcon> = {
   users: Users,
 };
 
+const groupIconMap: Record<string, LucideIcon> = {
+  overview: LayoutDashboard,
+  academic: BookOpen,
+  internals: ClipboardList,
+  externals: GraduationCap,
+  examinations: FileSpreadsheet,
+  results: Trophy,
+  finance: Wallet,
+  administration: ShieldCheck,
+};
+
 function getInitials(name: string) {
   return name
     .split(' ')
@@ -97,6 +113,37 @@ export function Sidebar({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const activeItem = findNavItem(pathname);
 
+  const visibleGroups = navigation
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => can(user, item.privilege)),
+    }))
+    .filter((group) => group.items.length > 0);
+
+  const activeGroupTitle = visibleGroups.find((group) =>
+    group.items.some((item) => item.href === activeItem?.href),
+  )?.title;
+
+  const [userSelection, setUserSelection] = useState<{
+    group: string | null;
+    forActive: string | undefined;
+  }>({
+    group: activeGroupTitle ?? null,
+    forActive: activeGroupTitle,
+  });
+
+  const openGroup =
+    userSelection.forActive === activeGroupTitle
+      ? userSelection.group
+      : (activeGroupTitle ?? null);
+
+  function toggleGroup(title: string) {
+    setUserSelection({
+      group: openGroup === title ? null : title,
+      forActive: activeGroupTitle,
+    });
+  }
+
   useEffect(() => {
     const fontId = 'campo-plus-jakarta-font';
     if (!document.getElementById(fontId)) {
@@ -108,13 +155,6 @@ export function Sidebar({
       document.head.appendChild(link);
     }
   }, []);
-
-  const visibleGroups = navigation
-    .map((group) => ({
-      ...group,
-      items: group.items.filter((item) => can(user, item.privilege)),
-    }))
-    .filter((group) => group.items.length > 0);
 
   function handleSignOutClick() {
     if (onLogout) {
@@ -195,74 +235,218 @@ export function Sidebar({
       </div>
 
       {/* Navigation Groups */}
-      <nav className="sidebar-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-4">
-        {visibleGroups.map((group) => (
-          <div key={group.title} className="mb-4 last:mb-0">
-            {!collapsed ? (
-              <p
-                className="px-3 mb-2 text-[11px] font-semibold uppercase tracking-[0.08em]"
-                style={{ color: 'var(--sidebar-muted)' }}
+      <nav className="sidebar-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-4 space-y-1.5">
+        {visibleGroups.map((group, groupIndex) => {
+          const isCollapsible = group.collapsible !== false;
+          const hasActiveItem = group.items.some(
+            (item) => item.href === activeItem?.href,
+          );
+          const isOpen = !isCollapsible || openGroup === group.title;
+          const GroupIcon =
+            (group.icon && groupIconMap[group.icon]) || LayoutDashboard;
+
+          if (collapsed) {
+            return (
+              <div key={group.title} className="mb-3 last:mb-0">
+                {groupIndex > 0 ? (
+                  <div
+                    className="my-2 mx-auto w-6 h-px"
+                    style={{ backgroundColor: 'var(--border)' }}
+                  />
+                ) : null}
+                <ul className="space-y-1">
+                  {group.items.map((item) => {
+                    const active = activeItem?.href === item.href;
+                    const IconComponent = iconMap[item.icon] || LayoutDashboard;
+                    return (
+                      <li key={item.href}>
+                        <Link
+                          href={item.href}
+                          onClick={onNavigate}
+                          title={`${group.title} • ${item.label}`}
+                          className={`group mx-auto flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors ${
+                            active
+                              ? 'font-semibold shadow-sm'
+                              : 'font-medium hover:bg-white/10'
+                          }`}
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: 'var(--primary)',
+                                  color: 'var(--sidebar-text)',
+                                }
+                              : {
+                                  color: 'var(--sidebar-text)',
+                                }
+                          }
+                        >
+                          <IconComponent
+                            className={`h-[18px] w-[18px] shrink-0 transition-colors stroke-[1.85] ${
+                              active
+                                ? ''
+                                : 'opacity-75 group-hover:opacity-100'
+                            }`}
+                            style={
+                              active
+                                ? { color: 'var(--sidebar-text)' }
+                                : { color: 'var(--sidebar-muted)' }
+                            }
+                          />
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            );
+          }
+
+          if (!isCollapsible) {
+            return (
+              <div key={group.title} className="mb-2">
+                <ul className="space-y-1">
+                  {group.items.map((item) => {
+                    const active = activeItem?.href === item.href;
+                    const IconComponent = iconMap[item.icon] || LayoutDashboard;
+                    return (
+                      <li key={item.href}>
+                        <Link
+                          href={item.href}
+                          onClick={onNavigate}
+                          className={`group flex items-center gap-3 rounded-[10px] px-3.5 py-2.5 text-[13.5px] transition-colors ${
+                            active
+                              ? 'font-semibold shadow-sm'
+                              : 'font-medium hover:bg-white/10'
+                          }`}
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: 'var(--primary)',
+                                  color: 'var(--sidebar-text)',
+                                }
+                              : {
+                                  color: 'var(--sidebar-text)',
+                                }
+                          }
+                        >
+                          <IconComponent
+                            className={`h-[18px] w-[18px] shrink-0 transition-colors stroke-[1.85] ${
+                              active
+                                ? ''
+                                : 'opacity-75 group-hover:opacity-100'
+                            }`}
+                            style={
+                              active
+                                ? { color: 'var(--sidebar-text)' }
+                                : { color: 'var(--sidebar-muted)' }
+                            }
+                          />
+                          <span className="truncate">{item.label}</span>
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            );
+          }
+
+          return (
+            <div key={group.title} className="rounded-xl">
+              <button
+                type="button"
+                onClick={() => toggleGroup(group.title)}
+                aria-expanded={isOpen}
+                className={`group flex w-full items-center justify-between gap-2.5 rounded-[10px] px-3 py-2.5 text-left text-[13.5px] font-semibold transition-colors cursor-pointer hover:bg-white/10 focus:outline-none ${
+                  hasActiveItem ? 'bg-white/5' : ''
+                }`}
+                style={{ color: 'var(--sidebar-text)' }}
               >
-                {group.title}
-              </p>
-            ) : (
-              <div
-                className="my-2 mx-auto w-6 h-px"
-                style={{ backgroundColor: 'var(--border)' }}
-              />
-            )}
-            <ul className="space-y-1">
-              {group.items.map((item) => {
-                const active = activeItem?.href === item.href;
-                const IconComponent = iconMap[item.icon] || LayoutDashboard;
-                return (
-                  <li key={item.href}>
-                    <Link
-                      href={item.href}
-                      onClick={onNavigate}
-                      title={collapsed ? item.label : undefined}
-                      className={`group flex items-center gap-3 rounded-[10px] transition-colors ${
-                        collapsed
-                          ? 'mx-auto flex h-10 w-10 items-center justify-center'
-                          : 'px-3.5 py-2.5 text-[13.5px]'
-                      } ${
-                        active
-                          ? 'font-semibold shadow-sm'
-                          : 'font-medium hover:bg-white/10'
-                      }`}
-                      style={
-                        active
-                          ? {
-                              backgroundColor: 'var(--primary)',
-                              color: 'var(--sidebar-text)',
+                <span className="flex min-w-0 items-center gap-3">
+                  <GroupIcon
+                    className={`h-[18px] w-[18px] shrink-0 stroke-[1.85] transition-colors ${
+                      hasActiveItem
+                        ? 'opacity-100'
+                        : 'opacity-75 group-hover:opacity-100'
+                    }`}
+                    style={{
+                      color: hasActiveItem
+                        ? 'var(--primary)'
+                        : 'var(--sidebar-muted)',
+                    }}
+                  />
+                  <span className="truncate">{group.title}</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  {hasActiveItem && !isOpen ? (
+                    <span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: 'var(--primary)' }}
+                    />
+                  ) : null}
+                  <ChevronDown
+                    className={`h-4 w-4 transition-transform duration-200 ${
+                      isOpen ? 'rotate-0' : '-rotate-90'
+                    }`}
+                    style={{ color: 'var(--sidebar-muted)' }}
+                  />
+                </span>
+              </button>
+
+              {isOpen ? (
+                <ul
+                  className="mt-1 ml-4 space-y-0.5 border-l pl-2.5"
+                  style={{
+                    borderColor:
+                      'color-mix(in srgb, var(--border) 45%, transparent)',
+                  }}
+                >
+                  {group.items.map((item) => {
+                    const active = activeItem?.href === item.href;
+                    const IconComponent = iconMap[item.icon] || LayoutDashboard;
+                    return (
+                      <li key={item.href}>
+                        <Link
+                          href={item.href}
+                          onClick={onNavigate}
+                          className={`group flex items-center gap-2.5 rounded-[9px] px-3 py-2 text-[13px] transition-colors ${
+                            active
+                              ? 'font-semibold shadow-sm'
+                              : 'font-medium hover:bg-white/10'
+                          }`}
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: 'var(--primary)',
+                                  color: 'var(--sidebar-text)',
+                                }
+                              : {
+                                  color: 'var(--sidebar-text)',
+                                }
+                          }
+                        >
+                          <IconComponent
+                            className={`h-[16px] w-[16px] shrink-0 transition-colors stroke-[1.85] ${
+                              active
+                                ? ''
+                                : 'opacity-75 group-hover:opacity-100'
+                            }`}
+                            style={
+                              active
+                                ? { color: 'var(--sidebar-text)' }
+                                : { color: 'var(--sidebar-muted)' }
                             }
-                          : {
-                              color: 'var(--sidebar-text)',
-                            }
-                      }
-                    >
-                      <IconComponent
-                        className={`h-[18px] w-[18px] shrink-0 transition-colors stroke-[1.85] ${
-                          active
-                            ? ''
-                            : 'opacity-75 group-hover:opacity-100'
-                        }`}
-                        style={
-                          active
-                            ? { color: 'var(--sidebar-text)' }
-                            : { color: 'var(--sidebar-muted)' }
-                        }
-                      />
-                      {!collapsed ? (
-                        <span className="truncate">{item.label}</span>
-                      ) : null}
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        ))}
+                          />
+                          <span className="truncate">{item.label}</span>
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
+            </div>
+          );
+        })}
       </nav>
 
       {/* User Profile Card */}

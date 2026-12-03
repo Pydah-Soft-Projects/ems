@@ -35,12 +35,26 @@ export type NavItem = {
 
 export type NavGroup = {
   title: string;
+  /** Group icon key for clickable dropdown headers. */
+  icon?:
+    | 'overview'
+    | 'academic'
+    | 'internals'
+    | 'externals'
+    | 'examinations'
+    | 'results'
+    | 'finance'
+    | 'administration';
+  /** When false, renders items directly without a collapsible dropdown header. */
+  collapsible?: boolean;
   items: NavItem[];
 };
 
 export const navigation: NavGroup[] = [
   {
     title: 'Overview',
+    icon: 'overview',
+    collapsible: false,
     items: [
       {
         href: '/dashboard',
@@ -53,7 +67,8 @@ export const navigation: NavGroup[] = [
     ],
   },
   {
-    title: 'Academic Setup',
+    title: 'Academic',
+    icon: 'academic',
     items: [
       {
         href: '/dashboard/regulations',
@@ -94,7 +109,8 @@ export const navigation: NavGroup[] = [
     ],
   },
   {
-    title: 'Examination',
+    title: 'Internals',
+    icon: 'internals',
     items: [
       {
         href: '/dashboard/internal-exams',
@@ -103,6 +119,19 @@ export const navigation: NavGroup[] = [
         icon: 'internal-exams',
         privilege: ['internal_exams:read', 'internal_exams:write'],
       },
+      {
+        href: '/dashboard/internal-marks',
+        label: 'Internal Marks Management',
+        description: 'Internal marks monitoring, submission summaries, and lock/unlock workflows',
+        icon: 'internal-marks',
+        privilege: ['marks:read', 'marks:upload', 'exams:read', 'exams:results'],
+      },
+    ],
+  },
+  {
+    title: 'Externals',
+    icon: 'externals',
+    items: [
       {
         href: '/dashboard/exams',
         label: 'External Fee Notifications',
@@ -124,33 +153,18 @@ export const navigation: NavGroup[] = [
         icon: 'revaluations',
         privilege: 'revaluations:read',
       },
+    ],
+  },
+  {
+    title: 'Examinations',
+    icon: 'examinations',
+    items: [
       {
-        href: '/dashboard/internal-marks',
-        label: 'Internal Marks Management',
-        description: 'Internal marks monitoring, submission summaries, and lock/unlock workflows',
-        icon: 'internal-marks',
-        privilege: ['marks:read', 'marks:upload', 'exams:read', 'exams:results'],
-      },
-      {
-        href: '/dashboard/marks-upload',
-        label: 'Marks Uploading',
-        description: 'Import Internal, External, Main Exam & Revaluation marks via Excel & PDF',
-        icon: 'marks-upload',
-        privilege: ['marks:read', 'marks:upload'],
-      },
-      {
-        href: '/dashboard/total-marks',
-        label: 'Student Total Marks',
-        description: 'Semester-wise student marks ledger, total marks summary, and PDF parsing marksheet upload',
-        icon: 'student-results',
-        privilege: ['marks:read', 'marks:upload', 'exams:read', 'exams:results', 'results:read'],
-      },
-      {
-        href: '/dashboard/results',
-        label: 'Student Results',
-        description: 'Comprehensive student-wise result statement with internals, externals, semester & revaluations',
-        icon: 'student-results',
-        privilege: 'results:read',
+        href: '/dashboard/exam-calendar',
+        label: 'Exam Calendar',
+        description: 'Admin view of exam + late-fee timeline',
+        icon: 'exam-calendar',
+        privilege: 'exams:read',
       },
       {
         href: '/dashboard/duplicate-hall-tickets',
@@ -163,13 +177,6 @@ export const navigation: NavGroup[] = [
           'exams:hall_tickets',
           'fees:collect',
         ],
-      },
-      {
-        href: '/dashboard/exam-calendar',
-        label: 'Exam Calendar',
-        description: 'Admin view of exam + late-fee timeline',
-        icon: 'exam-calendar',
-        privilege: 'exams:read',
       },
       {
         href: '/dashboard/reports/subject-wise',
@@ -195,7 +202,35 @@ export const navigation: NavGroup[] = [
     ],
   },
   {
-    title: 'Finance',
+    title: 'Results',
+    icon: 'results',
+    items: [
+      {
+        href: '/dashboard/marks-upload',
+        label: 'Marks Uploading',
+        description: 'Import Internal, External, Main Exam & Revaluation marks via Excel & PDF',
+        icon: 'marks-upload',
+        privilege: ['marks:read', 'marks:upload'],
+      },
+      {
+        href: '/dashboard/total-marks',
+        label: 'Student Total Marks',
+        description: 'Semester-wise student marks ledger, total marks summary, and PDF parsing marksheet upload',
+        icon: 'student-results',
+        privilege: ['marks:read', 'marks:upload', 'exams:read', 'exams:results', 'results:read'],
+      },
+      {
+        href: '/dashboard/results',
+        label: 'Student Results',
+        description: 'Comprehensive student-wise result statement with internals, externals, semester & revaluations',
+        icon: 'student-results',
+        privilege: 'results:read',
+      },
+    ],
+  },
+  {
+    title: 'Payments  ',
+    icon: 'finance',
     items: [
       {
         href: '/dashboard/fees',
@@ -219,20 +254,6 @@ export const navigation: NavGroup[] = [
         privilege: ['fees:reconcile', 'fees:read'],
       },
       {
-        href: '/dashboard/professionals',
-        label: 'Professionals',
-        description: 'External paper setters & examiners directory',
-        icon: 'professionals',
-        privilege: 'professionals:read',
-      },
-      {
-        href: '/dashboard/settings',
-        label: 'Settings',
-        description: 'Payments, gateways, and regulation internals setup',
-        icon: 'settings',
-        privilege: ['settings:payments', 'regulations:read', 'regulations:write'],
-      },
-      {
         href: '/dashboard/due-management',
         label: 'Due Management',
         description: 'Manage examination due status per student',
@@ -246,11 +267,26 @@ export const navigation: NavGroup[] = [
         icon: 'payment-reports',
         privilege: ['fees:read'],
       },
+      {
+        href: '/dashboard/professionals',
+        label: 'Professionals',
+        description: 'External paper setters & examiners directory',
+        icon: 'professionals',
+        privilege: 'professionals:read',
+      },
     ],
   },
   {
     title: 'Administration',
+    icon: 'administration',
     items: [
+      {
+        href: '/dashboard/settings',
+        label: 'Settings',
+        description: 'Payments, gateways, and regulation internals setup',
+        icon: 'settings',
+        privilege: ['settings:payments', 'regulations:read', 'regulations:write'],
+      },
       {
         href: '/dashboard/user-management',
         label: 'User management',
