@@ -160,6 +160,7 @@ function createExamRoutes(services) {
       'exams:hall_tickets',
       'exams:duplicate_hall_tickets:raise',
       'exams:duplicate_hall_tickets:print',
+      'fees:collect',
     ),
     asyncHandler(async (req, res) => {
       res.json(
