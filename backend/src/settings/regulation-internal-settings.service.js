@@ -1326,7 +1326,7 @@ class RegulationInternalSettingsService {
           if (rawVal === null && Array.isArray(inputData)) {
             rawVal = inputData[itemScores.length];
           }
-          const numVal = (rawVal !== null && rawVal !== undefined && !isNaN(Number(rawVal))) ? Math.min(Number(rawVal), itemMax) : 0;
+          const numVal = (rawVal !== null && rawVal !== undefined && !isNaN(Number(rawVal))) ? Math.max(0, Math.min(Number(rawVal), itemMax)) : 0;
           itemScores.push({ name: item.name, code: itemKey, score: numVal, maxMarks: itemMax });
         }
 
@@ -1363,7 +1363,13 @@ class RegulationInternalSettingsService {
       let aggregatedUnrounded = 0;
       let aggStep = '';
 
-      if (aggRule === 'BEST_1') {
+      if (aggRule === 'SCALED_SUM') {
+        const allItems = cycleBreakdown.flatMap((cb) => cb.items || []);
+        const totalRawScored = allItems.reduce((acc, it) => acc + (Number(it.score) || 0), 0);
+        const totalRawMax = allItems.reduce((acc, it) => acc + (Number(it.maxMarks) || 0), 0);
+        aggregatedUnrounded = totalRawMax > 0 ? (totalRawScored / totalRawMax) * targetMax : 0;
+        aggStep = `Scaled Sum: (${totalRawScored.toFixed(1)} / ${totalRawMax}) × ${targetMax} = ${aggregatedUnrounded.toFixed(2)}`;
+      } else if (aggRule === 'BEST_1') {
         const sorted = [...cycleScores].sort((a, b) => b - a);
         aggregatedUnrounded = sorted[0] || 0;
         aggStep = `Best of Cycles: MAX(${cycleScores.map(s => s.toFixed(1)).join(', ')}) = ${aggregatedUnrounded.toFixed(2)}`;
@@ -1392,6 +1398,7 @@ class RegulationInternalSettingsService {
       else if (rounding === RoundingRule.CEIL) finalMarks = Math.ceil(aggregatedUnrounded);
       else if (rounding === RoundingRule.FLOOR) finalMarks = Math.floor(aggregatedUnrounded);
       else finalMarks = Number(aggregatedUnrounded.toFixed(2));
+      finalMarks = Math.max(0, Math.min(targetMax, finalMarks));
 
       const isPass = finalMarks >= minPass;
       return {
@@ -1423,13 +1430,18 @@ class RegulationInternalSettingsService {
         if (rawVal === null && Array.isArray(inputData)) {
           rawVal = inputData[i];
         }
-        const numVal = (rawVal !== null && rawVal !== undefined && !isNaN(Number(rawVal))) ? Math.min(Number(rawVal), itemMax) : 0;
+        const numVal = (rawVal !== null && rawVal !== undefined && !isNaN(Number(rawVal))) ? Math.max(0, Math.min(Number(rawVal), itemMax)) : 0;
         itemScores.push({ name: item.name, code: itemKey, score: numVal, maxMarks: itemMax });
       }
 
       let pooledScore = 0;
       let poolStep = '';
-      if (flatRule === 'SUM_ALL') {
+      if (flatRule === 'SCALED_SUM') {
+        const totalScored = itemScores.reduce((acc, x) => acc + x.score, 0);
+        const totalMax = itemScores.reduce((acc, x) => acc + x.maxMarks, 0);
+        pooledScore = totalMax > 0 ? (totalScored / totalMax) * targetMax : 0;
+        poolStep = `Scaled Sum of ${itemScores.length} assessments: (${totalScored.toFixed(1)} / ${totalMax}) × ${targetMax} = ${pooledScore.toFixed(2)}`;
+      } else if (flatRule === 'SUM_ALL') {
         pooledScore = itemScores.reduce((acc, x) => acc + x.score, 0);
         poolStep = `Sum of ${itemScores.length} assessments: (${itemScores.map(x => x.score).join(' + ')}) = ${pooledScore.toFixed(2)}`;
       } else if (flatRule === 'BEST_N') {
@@ -1451,6 +1463,7 @@ class RegulationInternalSettingsService {
       else if (rounding === RoundingRule.CEIL) finalMarks = Math.ceil(pooledScore);
       else if (rounding === RoundingRule.FLOOR) finalMarks = Math.floor(pooledScore);
       else finalMarks = Number(pooledScore.toFixed(2));
+      finalMarks = Math.max(0, Math.min(targetMax, finalMarks));
 
       const isPass = finalMarks >= minPass;
       return {
@@ -1494,7 +1507,7 @@ class RegulationInternalSettingsService {
         if (rawVal === null && Array.isArray(inputData)) {
           rawVal = inputData[i];
         }
-        const numVal = (rawVal !== null && rawVal !== undefined && !isNaN(Number(rawVal))) ? Math.min(Number(rawVal), vMax) : 0;
+        const numVal = (rawVal !== null && rawVal !== undefined && !isNaN(Number(rawVal))) ? Math.max(0, Math.min(Number(rawVal), vMax)) : 0;
         vars[vKey] = numVal;
         vars[vKey.toLowerCase()] = numVal;
         variableBreakdown.push({
@@ -1526,6 +1539,7 @@ class RegulationInternalSettingsService {
       else if (rounding === RoundingRule.CEIL) finalMarks = Math.ceil(unroundedMarks);
       else if (rounding === RoundingRule.FLOOR) finalMarks = Math.floor(unroundedMarks);
       else finalMarks = Number(unroundedMarks.toFixed(2));
+      finalMarks = Math.max(0, Math.min(targetMax, finalMarks));
 
       const isPass = finalMarks >= minPass;
       const stepStr = `Expression: ${expr} | Inputs: [${variableBreakdown.map(v => `${v.code}=${v.score}`).join(', ')}] => Evaluated Score: ${finalMarks} / ${targetMax}`;
@@ -1586,7 +1600,7 @@ class RegulationInternalSettingsService {
           if (item.isAbsent) {
             validScores.push(0);
           } else if (item.marks !== null && item.marks !== undefined && !isNaN(Number(item.marks))) {
-            validScores.push(Math.min(Number(item.marks), maxPerInstance));
+            validScores.push(Math.max(0, Math.min(Number(item.marks), maxPerInstance)));
           }
         }
       }
@@ -1659,6 +1673,7 @@ class RegulationInternalSettingsService {
         finalMarks = Number(totalUnroundedMarks.toFixed(2));
         break;
     }
+    finalMarks = Math.max(0, Math.min(targetMax, finalMarks));
 
     const isPass = finalMarks >= minPass;
 
@@ -1858,7 +1873,7 @@ class RegulationInternalSettingsService {
       externalStatus = 'ABSENT';
       externalStep = `Candidate marked absent in Semester End Examination (Score: 0 / ${maxExternal})`;
     } else if (rawExternal !== null && !isNaN(rawExternal)) {
-      externalMarks = rawExternal;
+      externalMarks = Math.max(0, Math.min(rawExternal, maxExternal));
       isExternalPass = externalMarks >= minExternalPass;
       externalStatus = isExternalPass ? 'PASS' : 'FAIL';
       externalStep = `Scored ${externalMarks.toFixed(1)} / ${maxExternal} (Pass cutoff ≥ ${minExternalPass} [${minExternalPct}%]) → ${isExternalPass ? 'PASSED' : 'FAILED'}`;

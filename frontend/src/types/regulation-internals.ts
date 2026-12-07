@@ -90,7 +90,7 @@ export interface EvaluationCycle {
 }
 
 export interface CycleAggregationConfig {
-  rule: 'AVERAGE' | 'BEST_1' | 'WEIGHTED_80_20' | 'SUM' | 'CUSTOM';
+  rule: 'AVERAGE' | 'BEST_1' | 'WEIGHTED_80_20' | 'SUM' | 'SCALED_SUM' | 'CUSTOM';
   bestWeight?: number;
   otherWeight?: number;
   customFormula?: string;

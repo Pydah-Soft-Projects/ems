@@ -144,6 +144,13 @@ export function generateFormulaPreview(configOrComponents: any, maxInternal: num
     if (agg.rule === 'BEST_1') aggLabel = 'Best of Conducted Cycles';
     if (agg.rule === 'WEIGHTED_80_20') aggLabel = `Weighted (${agg.bestWeight ?? 80}:${agg.otherWeight ?? 20}) of Cycles`;
     if (agg.rule === 'SUM') aggLabel = 'Sum of Cycles';
+    if (agg.rule === 'SCALED_SUM') {
+      const totalRawMax = cycles.reduce(
+        (sum, c) => sum + (c.assessments || []).reduce((s, a) => s + (Number(a.maxMarks) || 0), 0),
+        0
+      );
+      aggLabel = `Scaled Sum (${totalRawMax}M ➔ ${maxInternal}M)`;
+    }
 
     return `Total Internal (${maxInternal}M) = ${aggLabel} across [ ${cycleStrings.join(' | ')} ]`;
   }
@@ -153,6 +160,10 @@ export function generateFormulaPreview(configOrComponents: any, maxInternal: num
     const items: FlatPoolItem[] = configOrComponents.flatItems;
     const itemNames = items.map((i: FlatPoolItem) => `${i.name} (${i.maxMarks}M)`).join(' + ');
     const rule = configOrComponents.flatRule || 'AVERAGE_ALL';
+    if (rule === 'SCALED_SUM') {
+      const totalRawMax = items.reduce((s, i) => s + (Number(i.maxMarks) || 0), 0);
+      return `Total Internal (${maxInternal}M) = Scaled Sum (${totalRawMax}M ➔ ${maxInternal}M) of ${items.length} Assessments: ${itemNames}`;
+    }
     if (rule === 'SUM_ALL') {
       return `Total Internal (${maxInternal}M) = Sum of ${items.length} Assessments: ${itemNames}`;
     }
@@ -383,7 +394,7 @@ export default function RegulationMarksPage() {
     otherWeight: 20,
   });
   const [formulaFlatItems, setFormulaFlatItems] = useState<FlatPoolItem[]>(DEFAULT_FLAT_POOL_ITEMS);
-  const [formulaFlatRule, setFormulaFlatRule] = useState<'AVERAGE_ALL' | 'SUM_ALL' | 'BEST_N'>('AVERAGE_ALL');
+  const [formulaFlatRule, setFormulaFlatRule] = useState<'AVERAGE_ALL' | 'SUM_ALL' | 'BEST_N' | 'SCALED_SUM'>('AVERAGE_ALL');
   const [formulaFlatBestCount, setFormulaFlatBestCount] = useState<number>(3);
   const [formulaCustomExpression, setFormulaCustomExpression] = useState<string>(
     '0.8 * MAX((MID1 + ASGN1)/2, (MID2 + ASGN2)/2) + 0.2 * MIN((MID1 + ASGN1)/2, (MID2 + ASGN2)/2)'
@@ -1239,10 +1250,23 @@ export default function RegulationMarksPage() {
     setFormulaComponents((prev) => prev.filter((_, i) => i !== index));
   };
 
+  const clampMarkInputString = (val: string, maxMarks: number): string => {
+    if (val === '') return '';
+    const num = parseFloat(val);
+    if (isNaN(num)) return '';
+    const cap = Number.isFinite(maxMarks) && maxMarks >= 0 ? maxMarks : 0;
+    if (num < 0) return '0';
+    if (num > cap) return String(cap);
+    return val;
+  };
+
   const handleFormulaTestInputChange = (compId: string, index: number, val: string) => {
+    const comp = formulaComponents.find((c) => c.id === compId);
+    const maxMarks = comp?.maxMarksPerInstance ?? 100;
+    const clamped = clampMarkInputString(val, maxMarks);
     setFormulaTestInputs((prev) => {
       const currentList = prev[compId] ? [...prev[compId]] : [];
-      currentList[index] = val;
+      currentList[index] = clamped;
       return { ...prev, [compId]: currentList };
     });
   };
@@ -1451,9 +1475,12 @@ export default function RegulationMarksPage() {
   };
 
   const handleCustomTestInputChange = (code: string, val: string) => {
+    const v = formulaCustomVariables.find((item) => item.code === code);
+    const maxMarks = v?.maxMarks ?? 100;
+    const clamped = clampMarkInputString(val, maxMarks);
     setFormulaCustomInputs((prev) => ({
       ...prev,
-      [code]: val,
+      [code]: clamped,
     }));
   };
 
@@ -1490,11 +1517,15 @@ export default function RegulationMarksPage() {
     setFormulaCycles((prev) => {
       const next = [...prev];
       const cycle = next[cycleIdx];
-      const nextItemIdx = (cycle.assessments || []).length + 1;
+      const existingCodes = new Set(
+        prev.flatMap((c) => (c.assessments || []).map((a) => (a.code || '').toUpperCase()))
+      );
+      let num = (cycle.assessments || []).length + 1;
+      while (existingCodes.has(`A${num}`)) num++;
       const newItem: CycleAssessmentItem = {
-        id: `item-${Date.now()}`,
-        name: `Assessment ${nextItemIdx}`,
-        code: `A${nextItemIdx}`,
+        id: `item-${Date.now()}-${num}`,
+        name: `Assessment ${num}`,
+        code: `A${num}`,
         maxMarks: 10,
       };
       next[cycleIdx] = {
@@ -1534,24 +1565,30 @@ export default function RegulationMarksPage() {
   };
 
   const handleCycleTestInputChange = (cycleId: string, itemId: string, val: string) => {
+    const cycle = formulaCycles.find((c) => c.id === cycleId);
+    const item = cycle?.assessments?.find((a) => a.id === itemId);
+    const maxMarks = item?.maxMarks ?? 100;
+    const clamped = clampMarkInputString(val, maxMarks);
     setFormulaCycleInputs((prev) => ({
       ...prev,
       [cycleId]: {
         ...(prev[cycleId] || {}),
-        [itemId]: val,
+        [itemId]: clamped,
       },
     }));
   };
 
   // Flat Pool Management Handlers
   const handleAddFlatItem = () => {
-    const nextIdx = formulaFlatItems.length + 1;
+    const existingCodes = new Set(formulaFlatItems.map((i) => (i.code || '').toUpperCase()));
+    let num = formulaFlatItems.length + 1;
+    while (existingCodes.has(`ITEM${num}`)) num++;
     setFormulaFlatItems((prev) => [
       ...prev,
       {
-        id: `fp-${Date.now()}`,
-        name: `Assessment Item ${nextIdx}`,
-        code: `ITEM${nextIdx}`,
+        id: `fp-${Date.now()}-${num}`,
+        name: `Assessment Item ${num}`,
+        code: `ITEM${num}`,
         maxMarks: 20,
       },
     ]);
@@ -1570,9 +1607,12 @@ export default function RegulationMarksPage() {
   };
 
   const handleFlatTestInputChange = (itemId: string, val: string) => {
+    const item = formulaFlatItems.find((i) => i.id === itemId);
+    const maxMarks = item?.maxMarks ?? 100;
+    const clamped = clampMarkInputString(val, maxMarks);
     setFormulaFlatInputs((prev) => ({
       ...prev,
-      [itemId]: val,
+      [itemId]: clamped,
     }));
   };
 
@@ -1580,11 +1620,12 @@ export default function RegulationMarksPage() {
   const handleFormulaMaxExternalChange = (val: string) => {
     setFormulaMaxExternal(val);
     const numExt = parseFloat(val);
-    if (!isNaN(numExt)) {
+    if (!isNaN(numExt) && numExt >= 0) {
       const targetPct = parseFloat(formulaMinPassExternalPct) || 35;
       setFormulaMinPassExternal(String(Math.round((numExt * targetPct) / 100)));
       const numInt = parseFloat(formulaMaxInternal) || 40;
       setFormulaMaxTotal(String(numInt + numExt));
+      setFormulaTestExternal((prev) => clampMarkInputString(prev, numExt));
     }
   };
 
@@ -1652,17 +1693,29 @@ export default function RegulationMarksPage() {
       }
     } else if (formulaArchitecture === 'CYCLE_BASED') {
       const cycleScores: number[] = [];
+      let totalRawScored = 0;
+      let totalRawMax = 0;
       formulaCycles.forEach((cycle) => {
         const itemScores: number[] = [];
+        let cycleRawMax = 0;
         (cycle.assessments || []).forEach((item: CycleAssessmentItem) => {
           const valStr = formulaCycleInputs[cycle.id]?.[item.id] ?? '';
           const num = parseFloat(valStr);
-          itemScores.push(!isNaN(num) ? Math.min(num, item.maxMarks) : 0);
+          const validVal = !isNaN(num) ? Math.max(0, Math.min(num, item.maxMarks)) : 0;
+          itemScores.push(validVal);
+          totalRawScored += validVal;
+          const m = Number(item.maxMarks) || 0;
+          totalRawMax += m;
+          cycleRawMax += m;
         });
 
         let cycleScore = 0;
         let stepText = '';
-        if (cycle.combinationRule === 'SUM') {
+        if (formulaCycleAggregation.rule === 'SCALED_SUM') {
+          const rawSum = itemScores.reduce((acc, v) => acc + v, 0);
+          cycleScore = rawSum;
+          stepText = `${cycle.name} Raw: (${itemScores.join(' + ')}) = ${rawSum.toFixed(2)}/${cycleRawMax}M`;
+        } else if (cycle.combinationRule === 'SUM') {
           cycleScore = itemScores.reduce((acc, v) => acc + v, 0);
           stepText = `${cycle.name} Sum: (${itemScores.join(' + ')}) = ${cycleScore.toFixed(2)}`;
         } else {
@@ -1679,13 +1732,15 @@ export default function RegulationMarksPage() {
           rawScores: itemScores,
           rawAverage: Number(cycleScore.toFixed(2)),
           scaledScore: Number(cycleScore.toFixed(2)),
-          scaledMax: cycle.scaledMaxMarks || targetMax,
+          scaledMax: formulaCycleAggregation.rule === 'SCALED_SUM' ? cycleRawMax : (cycle.scaledMaxMarks || targetMax),
           step: stepText,
         });
       });
 
       // Inter-cycle aggregation
-      if (formulaCycleAggregation.rule === 'BEST_1') {
+      if (formulaCycleAggregation.rule === 'SCALED_SUM') {
+        finalMarks = totalRawMax > 0 ? (totalRawScored / totalRawMax) * targetMax : 0;
+      } else if (formulaCycleAggregation.rule === 'BEST_1') {
         const sorted = [...cycleScores].sort((a, b) => b - a);
         finalMarks = sorted[0] || 0;
       } else if (formulaCycleAggregation.rule === 'WEIGHTED_80_20') {
@@ -1707,7 +1762,7 @@ export default function RegulationMarksPage() {
       formulaFlatItems.forEach((item) => {
         const valStr = formulaFlatInputs[item.id] ?? '';
         const num = parseFloat(valStr);
-        const validVal = !isNaN(num) ? Math.min(num, item.maxMarks) : 0;
+        const validVal = !isNaN(num) ? Math.max(0, Math.min(num, item.maxMarks)) : 0;
         itemScores.push(validVal);
         breakdown.push({
           componentId: item.id,
@@ -1721,7 +1776,11 @@ export default function RegulationMarksPage() {
         });
       });
 
-      if (formulaFlatRule === 'SUM_ALL') {
+      if (formulaFlatRule === 'SCALED_SUM') {
+        const totalMax = formulaFlatItems.reduce((acc, i) => acc + (Number(i.maxMarks) || 0), 0);
+        const totalScored = itemScores.reduce((acc, v) => acc + v, 0);
+        finalMarks = totalMax > 0 ? (totalScored / totalMax) * targetMax : 0;
+      } else if (formulaFlatRule === 'SUM_ALL') {
         finalMarks = itemScores.reduce((acc, v) => acc + v, 0);
       } else if (formulaFlatRule === 'BEST_N') {
         const sorted = [...itemScores].sort((a, b) => b - a);
@@ -1742,7 +1801,7 @@ export default function RegulationMarksPage() {
         for (let i = 0; i < comp.count; i++) {
           const valStr = entries[i];
           if (valStr !== undefined && valStr !== '' && !isNaN(parseFloat(valStr))) {
-            validScores.push(Math.min(parseFloat(valStr), comp.maxMarksPerInstance));
+            validScores.push(Math.max(0, Math.min(parseFloat(valStr), comp.maxMarksPerInstance)));
           } else {
             validScores.push(0);
           }
@@ -1797,14 +1856,16 @@ export default function RegulationMarksPage() {
       finalMarks = totalScore;
     }
 
-    finalMarks = Number(finalMarks.toFixed(2));
+    finalMarks = Math.max(0, Math.min(targetMax, Number(finalMarks.toFixed(2))));
     const isPass = finalMarks >= minPass;
 
     // External SEE & Aggregate Calculations in Playground
-    const extMax = parseFloat(formulaMaxExternal) || 60;
+    const parsedExtMax = parseFloat(formulaMaxExternal);
+    const extMax = !isNaN(parsedExtMax) && parsedExtMax >= 0 ? parsedExtMax : 60;
     const extMinPassPct = parseFloat(formulaMinPassExternalPct) || 35;
     const extMinPass = Math.round((extMax * extMinPassPct) / 100);
-    const candidateExt = parseFloat(formulaTestExternal) || 0;
+    const rawExt = parseFloat(formulaTestExternal);
+    const candidateExt = !isNaN(rawExt) ? Math.max(0, Math.min(rawExt, extMax)) : 0;
     const isExtPass = candidateExt >= extMinPass;
 
     const totMax = targetMax + extMax;
@@ -1962,7 +2023,7 @@ export default function RegulationMarksPage() {
         maxTotalMarks: exactSum,
         minTotalPassMarks: minPassTot,
         minTotalPassPercentage: minPassTotPct,
-        requireInternalPass: false,
+        requireInternalPass: formulaPassStrategy === 'ALL_THREE',
         requireTotalPass: true,
         passStrategy: formulaPassStrategy,
         evaluationComponents: evalComponentsPayload,
@@ -3130,6 +3191,7 @@ export default function RegulationMarksPage() {
                           { id: 'BEST_1' as const, label: 'Best Single Cycle' },
                           { id: 'AVERAGE' as const, label: 'Average of Cycles' },
                           { id: 'WEIGHTED_80_20' as const, label: '80% Best + 20% Other' },
+                          { id: 'SCALED_SUM' as const, label: 'Scale Total to Max' },
                         ].map((opt) => (
                           <button
                             key={opt.id}
@@ -3162,6 +3224,7 @@ export default function RegulationMarksPage() {
                         >
                           <option value="AVERAGE_ALL">Average of All Items</option>
                           <option value="SUM_ALL">Sum of All Items</option>
+                          <option value="SCALED_SUM">Scale Total to Max (e.g. 100 ➔ 40)</option>
                           <option value="BEST_N">Best N of Items</option>
                         </select>
                       </div>
@@ -3706,7 +3769,11 @@ export default function RegulationMarksPage() {
                         min={0}
                         max={parseFloat(formulaMaxExternal) || 60}
                         value={formulaTestExternal}
-                        onChange={(e) => setFormulaTestExternal(e.target.value)}
+                        onChange={(e) => {
+                          const parsedMax = parseFloat(formulaMaxExternal);
+                          const cap = !isNaN(parsedMax) && parsedMax >= 0 ? parsedMax : 60;
+                          setFormulaTestExternal(clampMarkInputString(e.target.value, cap));
+                        }}
                         className="w-14 px-1.5 py-0.5 rounded border border-emerald-300 bg-emerald-50/40 font-mono font-bold text-xs text-slate-900 text-center"
                       />
                       <span className="text-[10px] text-slate-500 font-bold">/{formulaMaxExternal}</span>
