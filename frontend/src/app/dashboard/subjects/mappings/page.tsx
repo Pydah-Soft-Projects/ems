@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { Regulation } from '@/types/regulation';
@@ -20,6 +20,10 @@ export default function SubjectMappingsPage() {
   const [regulations, setRegulations] = useState<Regulation[]>([]);
   const [mappings, setMappings] = useState<SubjectMappingEntry[]>([]);
   const [filterRegulationId, setFilterRegulationId] = useState('');
+  const [filterCourseName, setFilterCourseName] = useState('');
+  const [filterBranchName, setFilterBranchName] = useState('');
+  const [filterYear, setFilterYear] = useState('');
+  const [filterSemester, setFilterSemester] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -68,6 +72,65 @@ export default function SubjectMappingsPage() {
     void loadMappings();
   }, [loadMappings]);
 
+  const courseOptions = useMemo(
+    () =>
+      [...new Set(mappings.map((m) => m.courseName).filter(Boolean))].sort((a, b) =>
+        a.localeCompare(b),
+      ),
+    [mappings],
+  );
+
+  const branchOptions = useMemo(() => {
+    const scoped = filterCourseName
+      ? mappings.filter((m) => m.courseName === filterCourseName)
+      : mappings;
+    return [...new Set(scoped.map((m) => m.branchName).filter(Boolean))].sort((a, b) =>
+      a.localeCompare(b),
+    );
+  }, [mappings, filterCourseName]);
+
+  const yearOptions = useMemo(() => {
+    const scoped = mappings.filter(
+      (m) =>
+        (!filterCourseName || m.courseName === filterCourseName) &&
+        (!filterBranchName || m.branchName === filterBranchName),
+    );
+    return [...new Set(scoped.map((m) => m.yearOfStudy))].sort((a, b) => a - b);
+  }, [mappings, filterCourseName, filterBranchName]);
+
+  const semesterOptions = useMemo(() => {
+    const scoped = mappings.filter(
+      (m) =>
+        (!filterCourseName || m.courseName === filterCourseName) &&
+        (!filterBranchName || m.branchName === filterBranchName) &&
+        (!filterYear || m.yearOfStudy === Number(filterYear)),
+    );
+    return [...new Set(scoped.map((m) => m.semester))].sort((a, b) => a - b);
+  }, [mappings, filterCourseName, filterBranchName, filterYear]);
+
+  const filteredMappings = useMemo(
+    () =>
+      mappings.filter(
+        (m) =>
+          (!filterCourseName || m.courseName === filterCourseName) &&
+          (!filterBranchName || m.branchName === filterBranchName) &&
+          (!filterYear || m.yearOfStudy === Number(filterYear)) &&
+          (!filterSemester || m.semester === Number(filterSemester)),
+      ),
+    [mappings, filterCourseName, filterBranchName, filterYear, filterSemester],
+  );
+
+  const hasSubFilters = Boolean(
+    filterCourseName || filterBranchName || filterYear || filterSemester,
+  );
+
+  function clearSubFilters() {
+    setFilterCourseName('');
+    setFilterBranchName('');
+    setFilterYear('');
+    setFilterSemester('');
+  }
+
   async function handleDelete() {
     if (!selectedMapping) return;
     setSaving(true);
@@ -111,18 +174,120 @@ export default function SubjectMappingsPage() {
         ]}
       />
 
-      <select
-        value={filterRegulationId}
-        onChange={(e) => setFilterRegulationId(e.target.value)}
-        className="rounded-[var(--radius)] border border-[var(--border)] bg-white px-3.5 py-2 text-sm outline-none focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--ring)]"
-      >
-        <option value="">All regulations</option>
-        {regulations.map((reg) => (
-          <option key={reg.id} value={reg.id}>
-            {reg.code} — {reg.name}
-          </option>
-        ))}
-      </select>
+      <div className="rounded-[var(--radius)] border border-[var(--border)] bg-white p-4 shadow-sm">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <label className="block text-xs font-medium text-slate-600">
+            Regulation
+            <select
+              value={filterRegulationId}
+              onChange={(e) => {
+                setFilterRegulationId(e.target.value);
+                clearSubFilters();
+              }}
+              className="mt-1 h-10 w-full rounded-[var(--radius)] border border-[var(--border)] bg-white px-3 text-sm text-slate-800 outline-none focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--ring)]"
+            >
+              <option value="">All regulations</option>
+              {regulations.map((reg) => (
+                <option key={reg.id} value={reg.id}>
+                  {reg.code} — {reg.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block text-xs font-medium text-slate-600">
+            Course
+            <select
+              value={filterCourseName}
+              onChange={(e) => {
+                setFilterCourseName(e.target.value);
+                setFilterBranchName('');
+                setFilterYear('');
+                setFilterSemester('');
+              }}
+              className="mt-1 h-10 w-full rounded-[var(--radius)] border border-[var(--border)] bg-white px-3 text-sm text-slate-800 outline-none focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--ring)]"
+            >
+              <option value="">All courses</option>
+              {courseOptions.map((course) => (
+                <option key={course} value={course}>
+                  {course}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block text-xs font-medium text-slate-600">
+            Branch
+            <select
+              value={filterBranchName}
+              onChange={(e) => {
+                setFilterBranchName(e.target.value);
+                setFilterYear('');
+                setFilterSemester('');
+              }}
+              className="mt-1 h-10 w-full rounded-[var(--radius)] border border-[var(--border)] bg-white px-3 text-sm text-slate-800 outline-none focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--ring)]"
+            >
+              <option value="">All branches</option>
+              {branchOptions.map((branch) => (
+                <option key={branch} value={branch}>
+                  {branch}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block text-xs font-medium text-slate-600">
+            Year
+            <select
+              value={filterYear}
+              onChange={(e) => {
+                setFilterYear(e.target.value);
+                setFilterSemester('');
+              }}
+              className="mt-1 h-10 w-full rounded-[var(--radius)] border border-[var(--border)] bg-white px-3 text-sm text-slate-800 outline-none focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--ring)]"
+            >
+              <option value="">All years</option>
+              {yearOptions.map((year) => (
+                <option key={year} value={year}>
+                  Year {year}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block text-xs font-medium text-slate-600">
+            Semester
+            <select
+              value={filterSemester}
+              onChange={(e) => setFilterSemester(e.target.value)}
+              className="mt-1 h-10 w-full rounded-[var(--radius)] border border-[var(--border)] bg-white px-3 text-sm text-slate-800 outline-none focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--ring)]"
+            >
+              <option value="">All semesters</option>
+              {semesterOptions.map((sem) => (
+                <option key={sem} value={sem}>
+                  Semester {sem}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        {hasSubFilters ? (
+          <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-500">
+            <span>
+              Showing {filteredMappings.length} of {mappings.length} mapping
+              {mappings.length !== 1 ? 's' : ''}
+            </span>
+            <button
+              type="button"
+              onClick={clearSubFilters}
+              className="font-medium text-[var(--primary)] hover:underline"
+            >
+              Clear filters
+            </button>
+          </div>
+        ) : null}
+      </div>
 
       {actionError && !deleteOpen ? (
         <Alert tone="danger">{actionError}</Alert>
@@ -131,11 +296,15 @@ export default function SubjectMappingsPage() {
       <Card>
         <CardHeader
           title="All mappings"
-          description={`${mappings.length} mapping${mappings.length !== 1 ? 's' : ''}`}
+          description={
+            hasSubFilters
+              ? `${filteredMappings.length} of ${mappings.length} mapping${mappings.length !== 1 ? 's' : ''}`
+              : `${mappings.length} mapping${mappings.length !== 1 ? 's' : ''}`
+          }
         />
         <CardBody className="!p-0">
           <MappingTable
-            mappings={mappings}
+            mappings={filteredMappings}
             regulations={regulations}
             loading={loading}
             onEdit={(mapping) =>

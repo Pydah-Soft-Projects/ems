@@ -152,7 +152,7 @@ export function MappingTable({
                         {m.courseName} → {m.branchName} → {m.batch}
                       </p>
                     </td>
-                    <td className="px-5 py-4 text-slate-600">
+                    <td className="whitespace-nowrap px-5 py-4 text-slate-600">
                       Y{m.yearOfStudy} / S{m.semester}
                     </td>
                     <td className="px-5 py-4 text-slate-600">
@@ -173,14 +173,14 @@ export function MappingTable({
                       <div className="flex justify-end gap-2">
                         <Button
                           variant="ghost"
-                          className="!px-3 !py-1.5 text-xs"
+                          className="whitespace-nowrap !px-3 !py-1.5 text-xs"
                           onClick={() => onEdit(m)}
                         >
                           Edit scope
                         </Button>
                         <Button
                           variant="ghost"
-                          className="!px-3 !py-1.5 text-xs !text-red-600 hover:!bg-red-50"
+                          className="whitespace-nowrap !px-3 !py-1.5 text-xs !text-red-600 hover:!bg-red-50"
                           onClick={() => onDelete(m)}
                         >
                           Delete one
