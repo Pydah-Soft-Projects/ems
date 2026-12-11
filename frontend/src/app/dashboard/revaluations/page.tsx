@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
 import type { Regulation } from '@/types/regulation';
 import type { RevaluationMappedSubject, RevaluationNotification, RevaluationStudentDetail, RevaluationScope, RevaluationYearSemester } from '@/types/revaluation';
@@ -37,6 +37,7 @@ export default function RevaluationsPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const mappedSubjectsRequestRef = useRef(0);
 
   const selectedRegulation = useMemo(
     () => regulations.find((regulation) => regulation.id === Number(regulationId)),
@@ -118,17 +119,21 @@ export default function RevaluationsPage() {
   }
 
   async function loadMappedSubjects(scopes: RevaluationScope[], yearSemesters: RevaluationYearSemester[] = selectedYearSemesters) {
+    const requestId = ++mappedSubjectsRequestRef.current;
     if (!regulationId || !scopes.length) {
       setSubjects([]);
+      if (!yearSemesters.length) setAvailableYearSemesters([]);
       return;
     }
     try {
       const mapped = await api.getRevaluationMappedSubjects(Number(regulationId), scopes, yearSemesters);
+      if (requestId !== mappedSubjectsRequestRef.current) return;
       setSubjects(mapped);
       if (!yearSemesters.length) {
         setAvailableYearSemesters([...new Map(mapped.map((subject) => [`${subject.yearOfStudy}-${subject.semester}`, { yearOfStudy: subject.yearOfStudy, semester: subject.semester }])).values()]);
       }
     } catch (err) {
+      if (requestId !== mappedSubjectsRequestRef.current) return;
       setError(err instanceof ApiError ? err.message : 'Failed to load mapped subjects.');
     }
   }
@@ -156,6 +161,7 @@ export default function RevaluationsPage() {
       }));
     setSelectedScopes(nextScopes);
     setSelectedYearSemesters([]);
+    setAvailableYearSemesters([]);
     setSubjectIds([]);
     setFees([]);
     await loadMappedSubjects(nextScopes, []);
@@ -343,7 +349,12 @@ export default function RevaluationsPage() {
             </div>
           </div> : null}
 
-          {yearSemesterRows.length ? <div className="border-t border-slate-100 pt-4"><p className="text-xs font-semibold uppercase tracking-wide text-[var(--primary)]">Step 1 continued</p><h3 className="text-sm font-semibold text-slate-900">Year and semester</h3><p className="mt-1 text-xs text-slate-500">Choose the academic levels available in the selected batch mappings.</p><div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{yearSemesterRows.map((item) => <label key={`${item.yearOfStudy}-${item.semester}`} className={`flex items-center gap-3 rounded-lg border px-3 py-2 text-sm ${selectedYearSemesters.some((value) => value.yearOfStudy === item.yearOfStudy && value.semester === item.semester) ? 'border-[var(--primary)] bg-[var(--primary-soft)]' : 'border-slate-200'}`}><input type="checkbox" checked={selectedYearSemesters.some((value) => value.yearOfStudy === item.yearOfStudy && value.semester === item.semester)} onChange={() => void toggleYearSemester(item)} />Year {item.yearOfStudy} / Semester {item.semester}</label>)}</div></div> : null}
+          {selectedScopes.length ? <div className="border-t border-slate-100 pt-4">
+            <p className="text-xs font-semibold uppercase tracking-wide text-[var(--primary)]">Step 1 continued</p>
+            <h3 className="text-sm font-semibold text-slate-900">Year and semester</h3>
+            <p className="mt-1 text-xs text-slate-500">Only Year / Semester levels with active subjects mapped to the selected batches appear here.</p>
+            {yearSemesterRows.length ? <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{yearSemesterRows.map((item) => <label key={`${item.yearOfStudy}-${item.semester}`} className={`flex items-center gap-3 rounded-lg border px-3 py-2 text-sm ${selectedYearSemesters.some((value) => value.yearOfStudy === item.yearOfStudy && value.semester === item.semester) ? 'border-[var(--primary)] bg-[var(--primary-soft)]' : 'border-slate-200'}`}><input type="checkbox" checked={selectedYearSemesters.some((value) => value.yearOfStudy === item.yearOfStudy && value.semester === item.semester)} onChange={() => void toggleYearSemester(item)} />Year {item.yearOfStudy} / Semester {item.semester}</label>)}</div> : <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">No year and semester levels found for the selected batches. Map active subjects to those batches in Subject Mapping first (and include B.Tech batches if you need Years 3–4).</p>}
+          </div> : null}
           <Button onClick={() => setSetupStep(2)} disabled={loading || !regulationId || !selectedScopes.length || !selectedYearSemesters.length}>Continue to subjects</Button>
           </> : <>
             <div><p className="text-xs font-semibold uppercase tracking-wide text-[var(--primary)]">Step 2</p><h3 className="text-sm font-semibold text-slate-900">Subjects and amounts</h3><p className="mt-1 text-xs text-slate-500">Subjects are limited to the selected batch, year, semester, and subject mappings.</p><div className="mt-3 grid gap-2 md:grid-cols-2">{subjects.map((subject) => <label key={`${subject.id}-${subject.yearOfStudy}-${subject.semester}`} className="flex items-center gap-3 rounded-lg border border-slate-200 px-3 py-2 text-sm"><input type="checkbox" checked={subjectIds.includes(subject.id)} onChange={() => toggleSubject(subject.id)} /><span><span className="font-medium">{subject.code} - {subject.name}</span><span className="ml-2 text-xs text-slate-500">Year {subject.yearOfStudy} / Semester {subject.semester}</span></span></label>)}</div>{subjectIds.length ? <div className="mt-4"><h3 className="text-sm font-semibold text-slate-900">Fee by subject count</h3><div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{subjectIds.map((_, index) => <label key={index} className="text-sm text-slate-600">{index + 1} subject{index ? 's' : ''}<input type="number" min="0" value={fees[index] ?? ''} onChange={(event) => updateFee(index, event.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" /></label>)}</div></div> : null}</div>
