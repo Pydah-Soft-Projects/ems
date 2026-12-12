@@ -8,7 +8,7 @@ export default function LoginPage() {
         <pydah-sso-loader portal="examination-portal" />
       }
     >
-      <LoginScreen defaultRole="student" />
+      <LoginScreen defaultRole="staff" allowStudentLogin={false} />
     </Suspense>
   );
 }

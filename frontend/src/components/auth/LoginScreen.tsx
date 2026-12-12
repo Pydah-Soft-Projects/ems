@@ -13,7 +13,13 @@ const GREEN = '#2E7D32';
 
 type Role = 'student' | 'staff';
 
-export function LoginScreen({ defaultRole = 'student' }: { defaultRole?: Role }) {
+export function LoginScreen({
+  defaultRole = 'student',
+  allowStudentLogin = true,
+}: {
+  defaultRole?: Role;
+  allowStudentLogin?: boolean;
+}) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const ssoToken = searchParams.get('token');
@@ -22,7 +28,7 @@ export function LoginScreen({ defaultRole = 'student' }: { defaultRole?: Role })
     process.env.VITE_CRM_FRONTEND_URL ||
     'https://crm.pydah.edu.in';
 
-  const [role, setRole] = useState<Role>(defaultRole);
+  const [role, setRole] = useState<Role>(allowStudentLogin ? defaultRole : 'staff');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -101,7 +107,7 @@ export function LoginScreen({ defaultRole = 'student' }: { defaultRole?: Role })
     setInfo('');
     setLoading(true);
     try {
-      if (role === 'student') {
+      if (allowStudentLogin && role === 'student') {
         const res = await api.studentLogin(identifier.trim(), password);
         setAuth(res.accessToken, res.user, false);
         router.replace('/student');
@@ -251,42 +257,44 @@ export function LoginScreen({ defaultRole = 'student' }: { defaultRole?: Role })
               ) : null}
 
               {/* Role tabs */}
-              <div className="mt-6 flex rounded-lg border border-slate-200 bg-slate-50 p-1">
-                <button
-                  type="button"
-                  onClick={() => switchRole('student')}
-                  className={`${tabBase} ${
-                    role === 'student'
-                      ? 'bg-white shadow-sm ring-1 ring-slate-200'
-                      : 'text-slate-400 hover:text-slate-600'
-                  }`}
-                  style={role === 'student' ? { color: GREEN } : undefined}
-                >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4">
-                    <path d="m12 4 10 5-10 5L2 9l10-5Z" strokeLinejoin="round" />
-                    <path d="M6 11.5V16c0 1.1 2.7 2.5 6 2.5s6-1.4 6-2.5v-4.5M22 9v5" strokeLinecap="round" />
-                  </svg>
-                  Student
-                </button>
-                <button
-                  type="button"
-                  onClick={() => switchRole('staff')}
-                  className={`${tabBase} ${
-                    role === 'staff'
-                      ? 'bg-white shadow-sm ring-1 ring-slate-200'
-                      : 'text-slate-400 hover:text-slate-600'
-                  }`}
-                  style={role === 'staff' ? { color: GREEN } : undefined}
-                >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4">
-                    <rect x="3" y="7" width="18" height="13" rx="2" />
-                    <path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 12h18" strokeLinecap="round" />
-                  </svg>
-                  Staff
-                </button>
-              </div>
+              {allowStudentLogin ? (
+                <div className="mt-6 flex rounded-lg border border-slate-200 bg-slate-50 p-1">
+                  <button
+                    type="button"
+                    onClick={() => switchRole('student')}
+                    className={`${tabBase} ${
+                      role === 'student'
+                        ? 'bg-white shadow-sm ring-1 ring-slate-200'
+                        : 'text-slate-400 hover:text-slate-600'
+                    }`}
+                    style={role === 'student' ? { color: GREEN } : undefined}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4">
+                      <path d="m12 4 10 5-10 5L2 9l10-5Z" strokeLinejoin="round" />
+                      <path d="M6 11.5V16c0 1.1 2.7 2.5 6 2.5s6-1.4 6-2.5v-4.5M22 9v5" strokeLinecap="round" />
+                    </svg>
+                    Student
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchRole('staff')}
+                    className={`${tabBase} ${
+                      role === 'staff'
+                        ? 'bg-white shadow-sm ring-1 ring-slate-200'
+                        : 'text-slate-400 hover:text-slate-600'
+                    }`}
+                    style={role === 'staff' ? { color: GREEN } : undefined}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4">
+                      <rect x="3" y="7" width="18" height="13" rx="2" />
+                      <path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 12h18" strokeLinecap="round" />
+                    </svg>
+                    Staff
+                  </button>
+                </div>
+              ) : null}
 
-              <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-4">
+              <form onSubmit={(e) => void handleSubmit(e)} className={allowStudentLogin ? 'mt-5 space-y-4' : 'mt-6 space-y-4'}>
             <div>
               <label
                 htmlFor="login-identifier"
