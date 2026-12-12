@@ -101,6 +101,7 @@ export const DEFAULT_EVALUATION_CYCLES: EvaluationCycle[] = [
     code: 'CYCLE1',
     combinationRule: 'AVERAGE',
     scaledMaxMarks: 40,
+    mandatory: true,
     assessments: [
       { id: 'c1-mid', name: 'Mid Exam 1', code: 'MID1', maxMarks: 30 },
       { id: 'c1-asgn', name: 'Assignment 1', code: 'ASGN1', maxMarks: 10 },
@@ -112,6 +113,7 @@ export const DEFAULT_EVALUATION_CYCLES: EvaluationCycle[] = [
     code: 'CYCLE2',
     combinationRule: 'AVERAGE',
     scaledMaxMarks: 40,
+    mandatory: true,
     assessments: [
       { id: 'c2-mid', name: 'Mid Exam 2', code: 'MID2', maxMarks: 30 },
       { id: 'c2-asgn', name: 'Assignment 2', code: 'ASGN2', maxMarks: 10 },
@@ -983,43 +985,41 @@ export default function RegulationMarksPage() {
     }
   };
 
-  const handleOpenFormulaBuilder = (regCode: string, courseId?: number | null, year?: number | null) => {
-    setFormulaTargetRegCode(regCode);
-    setFormulaTargetCourseId(courseId ? String(courseId) : '');
-    setFormulaTargetYear(year ? String(year) : '');
-    setFormulaSelectedYears(year ? [year] : []);
+  const loadScopeIntoFormulaBuilder = useCallback(
+    (regCode: string, courseId?: number | null, year?: number | null) => {
+      if (!data) return;
 
-    // Load existing settings if available for this scope
-    let s: RegulationInternalSetting | null = null;
-    if (regCode === 'GLOBAL_DEFAULT') {
-      s = data?.globalDefault || null;
-    } else {
-      const reg = data?.regulations.find((r) => r.regulationCode === regCode);
-      if (reg) {
-        if (courseId) {
-          const course = reg.courses?.find((c) => c.courseId === courseId);
-          if (course) {
-            if (year) {
-              const yr = course.years?.find((y) => y.yearOfStudy === year);
-              s = yr?.setting || null;
-            } else {
-              s = course.courseSetting || null;
+      let s: RegulationInternalSetting | null = null;
+      if (regCode === 'GLOBAL_DEFAULT') {
+        s = data.globalDefault || null;
+      } else {
+        const reg = data.regulations.find((r) => r.regulationCode === regCode);
+        if (reg) {
+          if (courseId) {
+            const course = reg.courses?.find((c) => c.courseId === courseId);
+            if (course) {
+              if (year) {
+                const yr = course.years?.find((y) => y.yearOfStudy === year);
+                s = yr?.setting || null;
+              } else {
+                s = course.courseSetting || null;
+              }
             }
           }
-        }
-        if (!s) {
-          s = reg;
+          if (!s) {
+            s = reg;
+          }
         }
       }
-    }
 
-    if (s) {
-      if (s.maxInternalMarks) setFormulaMaxInternal(String(s.maxInternalMarks));
-      if (s.minPassPercentage) setFormulaMinPassPct(String(s.minPassPercentage));
-      if (s.maxExternalMarks) setFormulaMaxExternal(String(s.maxExternalMarks));
-      if (s.minExternalPassMarks) setFormulaMinPassExternal(String(s.minExternalPassMarks));
-      if (s.minExternalPassPercentage) setFormulaMinPassExternalPct(String(s.minExternalPassPercentage));
-      if (s.maxTotalMarks) setFormulaMaxTotal(String(s.maxTotalMarks));
+      if (!s) return;
+
+      if (s.maxInternalMarks != null) setFormulaMaxInternal(String(s.maxInternalMarks));
+      if (s.minPassPercentage != null) setFormulaMinPassPct(String(s.minPassPercentage));
+      if (s.maxExternalMarks != null) setFormulaMaxExternal(String(s.maxExternalMarks));
+      if (s.minExternalPassMarks != null) setFormulaMinPassExternal(String(s.minExternalPassMarks));
+      if (s.minExternalPassPercentage != null) setFormulaMinPassExternalPct(String(s.minExternalPassPercentage));
+      if (s.maxTotalMarks != null) setFormulaMaxTotal(String(s.maxTotalMarks));
       if (s.passStrategy) setFormulaPassStrategy(s.passStrategy as any);
       if (s.requireExternalPass !== undefined) setFormulaRequireExternalPass(s.requireExternalPass);
 
@@ -1027,25 +1027,67 @@ export default function RegulationMarksPage() {
       if (ec && typeof ec === 'object') {
         if (ec.architecture === 'CUSTOM_EXPRESSION') {
           setFormulaArchitecture('CUSTOM_EXPRESSION');
-          if (ec.customExpression) setFormulaCustomExpression(ec.customExpression);
-          if (Array.isArray(ec.customVariables) && ec.customVariables.length > 0) {
-            setFormulaCustomVariables(ec.customVariables);
+          setFormulaCustomExpression(ec.customExpression || '');
+          setFormulaCustomVariables(
+            Array.isArray(ec.customVariables) && ec.customVariables.length > 0
+              ? ec.customVariables
+              : DEFAULT_CUSTOM_VARIABLES,
+          );
+          if (Array.isArray(ec.flatItems) && ec.flatItems.length > 0) {
+            setFormulaFlatItems(ec.flatItems);
           }
-        } else if (ec.architecture === 'CYCLE_BASED') {
+          return;
+        }
+        if (ec.architecture === 'CYCLE_BASED') {
           setFormulaArchitecture('CYCLE_BASED');
-          if (Array.isArray(ec.cycles)) setFormulaCycles(ec.cycles);
-          if (ec.cycleAggregation) setFormulaCycleAggregation(ec.cycleAggregation);
-        } else if (ec.architecture === 'FLAT_POOL') {
+          setFormulaCycles(
+            Array.isArray(ec.cycles) && ec.cycles.length > 0
+              ? ec.cycles.map((c: EvaluationCycle) => ({
+                  ...c,
+                  mandatory: c.mandatory !== false,
+                }))
+              : DEFAULT_EVALUATION_CYCLES,
+          );
+          setFormulaCycleAggregation(ec.cycleAggregation || { rule: 'AVERAGE' });
+          return;
+        }
+        if (ec.architecture === 'FLAT_POOL') {
           setFormulaArchitecture('FLAT_POOL');
-          if (Array.isArray(ec.flatItems)) setFormulaFlatItems(ec.flatItems);
-          if (ec.flatRule) setFormulaFlatRule(ec.flatRule);
-        } else if (Array.isArray(ec) && ec.length > 0) {
+          setFormulaFlatItems(
+            Array.isArray(ec.flatItems) && ec.flatItems.length > 0
+              ? ec.flatItems
+              : DEFAULT_FLAT_POOL_ITEMS,
+          );
+          setFormulaFlatRule(ec.flatRule || 'AVERAGE_ALL');
+          if (ec.flatBestCount != null) setFormulaFlatBestCount(ec.flatBestCount);
+          return;
+        }
+        if (ec.architecture === 'BUCKET_BASED' && Array.isArray(ec.components) && ec.components.length > 0) {
+          setFormulaArchitecture('BUCKET_BASED');
+          setFormulaComponents(ec.components);
+          return;
+        }
+        if (Array.isArray(ec) && ec.length > 0) {
           setFormulaArchitecture('BUCKET_BASED');
           setFormulaComponents(ec);
+          return;
         }
       }
-    }
 
+      // Fallback when regulation/scope has no custom evaluationComponents saved yet
+      setFormulaArchitecture('CYCLE_BASED');
+      setFormulaCycles(DEFAULT_EVALUATION_CYCLES);
+      setFormulaCycleAggregation({ rule: 'AVERAGE' });
+    },
+    [data],
+  );
+
+  const handleOpenFormulaBuilder = (regCode: string, courseId?: number | null, year?: number | null) => {
+    setFormulaTargetRegCode(regCode);
+    setFormulaTargetCourseId(courseId ? String(courseId) : '');
+    setFormulaTargetYear(year ? String(year) : '');
+    setFormulaSelectedYears(year ? [year] : []);
+    loadScopeIntoFormulaBuilder(regCode, courseId, year);
     setActiveMainTab('formula-builder');
   };
 
@@ -1493,6 +1535,7 @@ export default function RegulationMarksPage() {
       code: `CYCLE${nextIdx}`,
       combinationRule: 'AVERAGE',
       scaledMaxMarks: parseFloat(formulaMaxInternal) || 40,
+      mandatory: true,
       assessments: [
         { id: `c${nextIdx}-mid`, name: `Mid Exam ${nextIdx}`, code: `MID${nextIdx}`, maxMarks: 30 },
         { id: `c${nextIdx}-asgn`, name: `Assignment ${nextIdx}`, code: `ASGN${nextIdx}`, maxMarks: 10 },
@@ -2114,7 +2157,14 @@ export default function RegulationMarksPage() {
 
         <button
           type="button"
-          onClick={() => setActiveMainTab('formula-builder')}
+          onClick={() => {
+            loadScopeIntoFormulaBuilder(
+              formulaTargetRegCode,
+              formulaTargetCourseId ? parseInt(formulaTargetCourseId, 10) : null,
+              formulaTargetYear ? parseInt(formulaTargetYear, 10) : null,
+            );
+            setActiveMainTab('formula-builder');
+          }}
           className={`flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
             activeMainTab === 'formula-builder'
               ? 'bg-indigo-600 text-white shadow-xs'
@@ -2873,9 +2923,12 @@ export default function RegulationMarksPage() {
                   aria-label="Target Regulation"
                   value={formulaTargetRegCode}
                   onChange={(e) => {
-                    setFormulaTargetRegCode(e.target.value);
+                    const nextReg = e.target.value;
+                    setFormulaTargetRegCode(nextReg);
                     setFormulaTargetCourseId('');
                     setFormulaTargetYear('');
+                    setFormulaSelectedYears([]);
+                    loadScopeIntoFormulaBuilder(nextReg, null, null);
                   }}
                   className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-slate-50 font-bold text-slate-900 outline-none focus:border-indigo-500"
                 >
@@ -2893,8 +2946,15 @@ export default function RegulationMarksPage() {
                     aria-label="Target Course"
                     value={formulaTargetCourseId}
                     onChange={(e) => {
-                      setFormulaTargetCourseId(e.target.value);
+                      const nextCourseId = e.target.value;
+                      setFormulaTargetCourseId(nextCourseId);
                       setFormulaTargetYear('');
+                      setFormulaSelectedYears([]);
+                      loadScopeIntoFormulaBuilder(
+                        formulaTargetRegCode,
+                        nextCourseId ? parseInt(nextCourseId, 10) : null,
+                        null,
+                      );
                     }}
                     className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-slate-50 font-bold text-slate-900 outline-none focus:border-indigo-500"
                   >
@@ -2917,6 +2977,11 @@ export default function RegulationMarksPage() {
                       onClick={() => {
                         setFormulaTargetYear('');
                         setFormulaSelectedYears([]);
+                        loadScopeIntoFormulaBuilder(
+                          formulaTargetRegCode,
+                          parseInt(formulaTargetCourseId, 10),
+                          null,
+                        );
                       }}
                       className={`px-2 py-1 text-[11px] rounded-md font-bold transition-all cursor-pointer ${
                         !formulaTargetYear && formulaSelectedYears.length === 0
@@ -2947,8 +3012,18 @@ export default function RegulationMarksPage() {
                               setFormulaSelectedYears(next);
                               if (next.length === 1) {
                                 setFormulaTargetYear(String(next[0]));
+                                loadScopeIntoFormulaBuilder(
+                                  formulaTargetRegCode,
+                                  parseInt(formulaTargetCourseId, 10),
+                                  next[0],
+                                );
                               } else {
                                 setFormulaTargetYear('');
+                                loadScopeIntoFormulaBuilder(
+                                  formulaTargetRegCode,
+                                  parseInt(formulaTargetCourseId, 10),
+                                  null,
+                                );
                               }
                             }}
                             className={`px-2 py-1 text-[11px] rounded-md font-bold transition-all cursor-pointer ${
@@ -3134,6 +3209,36 @@ export default function RegulationMarksPage() {
                             )}
                           </div>
 
+                          {/* Mandatory / Notification vs Academic Portal Auto-Upload Checklist */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-white border border-slate-200/90">
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={cycle.mandatory !== false}
+                                onChange={(e) => handleUpdateCycle(cIdx, 'mandatory', e.target.checked)}
+                                className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                              />
+                              <span className="text-[11px] font-bold text-slate-800">
+                                Mandatory
+                              </span>
+                            </label>
+                            {cycle.mandatory !== false ? (
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200"
+                                title="An Internal Examination Notification is required for this cycle"
+                              >
+                                Internal Notification Needed
+                              </span>
+                            ) : (
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200"
+                                title="No notification needed — marks uploading is shown on the Academic Portal automatically"
+                              >
+                                Academic Portal Auto-Upload
+                              </span>
+                            )}
+                          </div>
+
                           <div className="space-y-1.5">
                             {(cycle.assessments || []).map((item: CycleAssessmentItem, itemIdx: number) => (
                               <div key={item.id || itemIdx} className="flex items-center gap-1.5 text-xs">
@@ -3207,6 +3312,19 @@ export default function RegulationMarksPage() {
                           </button>
                         ))}
                       </div>
+                    </div>
+
+                    {/* Cycle Notification & Academic Portal Summary */}
+                    <div className="flex flex-wrap items-center gap-3 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-[11px]">
+                      <span className="text-slate-600">
+                        <strong className="text-amber-800">Notification Needed ({formulaCycles.filter((c) => c.mandatory !== false).length}):</strong>{' '}
+                        {formulaCycles.filter((c) => c.mandatory !== false).map((c) => c.name).join(', ') || 'None'}
+                      </span>
+                      <span className="text-slate-300">|</span>
+                      <span className="text-slate-600">
+                        <strong className="text-emerald-800">Academic Portal Auto-Upload ({formulaCycles.filter((c) => c.mandatory === false).length}):</strong>{' '}
+                        {formulaCycles.filter((c) => c.mandatory === false).map((c) => c.name).join(', ') || 'None'}
+                      </span>
                     </div>
                   </div>
                 )}
@@ -3784,9 +3902,20 @@ export default function RegulationMarksPage() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {formulaCycles.map((cycle, cIdx) => (
                         <div key={cycle.id || cIdx} className="p-2 rounded border border-slate-200 bg-slate-50/60 space-y-1.5">
-                          <div className="flex items-center justify-between text-[11px]">
-                            <span className="font-bold text-indigo-950 truncate">{cycle.name}</span>
-                            <span className="font-mono font-bold text-indigo-700">
+                          <div className="flex items-center justify-between gap-1 text-[11px]">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-bold text-indigo-950 truncate">{cycle.name}</span>
+                              <span
+                                className={`shrink-0 px-1.5 py-0.2 rounded text-[9px] font-bold ${
+                                  cycle.mandatory !== false
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-emerald-100 text-emerald-800'
+                                }`}
+                              >
+                                {cycle.mandatory !== false ? 'Notification' : 'Academic Portal'}
+                              </span>
+                            </div>
+                            <span className="font-mono font-bold text-indigo-700 shrink-0">
                               {(formulaPlaygroundResult.breakdown[cIdx]?.scaledScore ?? 0).toFixed(1)}M
                             </span>
                           </div>

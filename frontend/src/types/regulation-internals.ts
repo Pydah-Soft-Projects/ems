@@ -86,6 +86,11 @@ export interface EvaluationCycle {
   code: string;
   combinationRule: 'AVERAGE' | 'SUM' | 'WEIGHTED';
   scaledMaxMarks: number;
+  /**
+   * When true (default), an Internal Exam Notification is required for this cycle.
+   * When false, no notification is needed and marks uploading is shown on the Academic Portal automatically.
+   */
+  mandatory?: boolean;
   assessments: CycleAssessmentItem[];
 }
 

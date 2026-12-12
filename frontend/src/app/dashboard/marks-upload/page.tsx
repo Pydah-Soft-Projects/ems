@@ -24,6 +24,7 @@ import { UploadedHistoryTable } from '@/components/marks-upload/UploadedHistoryT
 import { useToast } from '@/components/ui/Toast';
 import { getStoredUser } from '@/lib/auth';
 import { can } from '@/lib/permissions';
+import { EvaluationCycle, RegulationInternalSetting } from '@/types/regulation-internals';
 
 export default function MarksUploadPage() {
   const toast = useToast();
@@ -71,6 +72,7 @@ export default function MarksUploadPage() {
   const [loadingHistory, setLoadingHistory] = useState(false);
 
   const [errorMsg, setErrorMsg] = useState('');
+  const [regulationSetting, setRegulationSetting] = useState<RegulationInternalSetting | null>(null);
 
   // Fetch notifications list
   const loadNotifications = useCallback(async () => {
@@ -133,6 +135,26 @@ export default function MarksUploadPage() {
     void loadNotificationDetails();
     void loadHistory();
   }, [loadNotificationDetails, loadHistory]);
+
+  useEffect(() => {
+    const regId = selectedNotification?.regulationId;
+    if (activeTab !== 'INTERNAL' || !regId) {
+      setRegulationSetting(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getRegulationInternalSetting(regId)
+      .then((cfg) => {
+        if (!cancelled) setRegulationSetting(cfg);
+      })
+      .catch(() => {
+        if (!cancelled) setRegulationSetting(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, selectedNotification?.regulationId]);
 
   useEffect(() => {
     if (notificationBranches.length === 1 && selectedBranch === 'ALL') {
@@ -520,6 +542,40 @@ export default function MarksUploadPage() {
               onSelectSubjectCode={setSelectedSubjectCode}
             />
           )}
+
+          {activeTab === 'INTERNAL' &&
+            regulationSetting?.evaluationComponents?.architecture === 'CYCLE_BASED' &&
+            Array.isArray(regulationSetting.evaluationComponents.cycles) &&
+            regulationSetting.evaluationComponents.cycles.length > 0 && (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 text-xs space-y-2">
+                <div className="font-bold text-indigo-950">
+                  Regulation Cycle Rules ({regulationSetting.regulationCode})
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(regulationSetting.evaluationComponents.cycles as EvaluationCycle[]).map((cycle, idx) => {
+                    const isMandatory = cycle.mandatory !== false;
+                    return (
+                      <span
+                        key={cycle.id || idx}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold ${
+                          isMandatory
+                            ? 'bg-amber-50 border-amber-200 text-amber-900'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        }`}
+                      >
+                        <span>{cycle.name}</span>
+                        <span className="opacity-60">•</span>
+                        <span>
+                          {isMandatory
+                            ? 'Mandatory (Notification Needed)'
+                            : 'Academic Portal Auto-Upload'}
+                        </span>
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
           {/* Mode 1: Excel / PDF Upload */}
           {canUpload && selectedNotification && entryMode === 'EXCEL' && (

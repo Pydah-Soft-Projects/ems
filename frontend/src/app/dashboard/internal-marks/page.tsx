@@ -2097,6 +2097,20 @@ export default function InternalMarksManagementPage() {
                   Global Default
                 </span>
               )}
+              {regulationFormula?.evaluationComponents?.architecture === 'CYCLE_BASED' &&
+                Array.isArray(regulationFormula.evaluationComponents.cycles) &&
+                regulationFormula.evaluationComponents.cycles.map((cycle: { id?: string; name?: string; mandatory?: boolean }, idx: number) => (
+                  <span
+                    key={cycle.id || idx}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                      cycle.mandatory !== false
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    }`}
+                  >
+                    {cycle.name}: {cycle.mandatory !== false ? 'Notification Needed' : 'Academic Portal Auto'}
+                  </span>
+                ))}
             </div>
             <Link
               href="/dashboard/regulation-marks"

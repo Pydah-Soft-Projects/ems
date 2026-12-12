@@ -166,11 +166,23 @@ class RegulationInternalSettingsService {
       roundingRule: row.roundingRule || RoundingRule.ROUND_2_DECIMALS,
       includeAssignments: Boolean(row.includeAssignments),
       assignmentMarks: Number(row.assignmentMarks ?? 0),
-      evaluationComponents: Array.isArray(row.evaluationComponents)
-        ? row.evaluationComponents
-        : (typeof row.evaluationComponents === 'string'
-            ? (() => { try { return JSON.parse(row.evaluationComponents); } catch { return null; } })()
-            : (typeof row.evaluationComponents === 'object' ? row.evaluationComponents : null)),
+      evaluationComponents: (() => {
+        const parsed = Array.isArray(row.evaluationComponents)
+          ? row.evaluationComponents
+          : (typeof row.evaluationComponents === 'string'
+              ? (() => { try { return JSON.parse(row.evaluationComponents); } catch { return null; } })()
+              : (typeof row.evaluationComponents === 'object' ? row.evaluationComponents : null));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.architecture === 'CYCLE_BASED' && Array.isArray(parsed.cycles)) {
+          return {
+            ...parsed,
+            cycles: parsed.cycles.map((c) => ({
+              ...c,
+              mandatory: c.mandatory !== false,
+            })),
+          };
+        }
+        return parsed;
+      })(),
       customFormula: row.customFormula || null,
 
       // External Setup
@@ -1023,7 +1035,17 @@ class RegulationInternalSettingsService {
             throw AppError.badRequest(`Invalid custom mathematical formula: ${valRes.error}`);
           }
         }
-        targetEntity.evaluationComponents = dto.evaluationComponents;
+        if (dto.evaluationComponents.architecture === 'CYCLE_BASED' && Array.isArray(dto.evaluationComponents.cycles)) {
+          targetEntity.evaluationComponents = {
+            ...dto.evaluationComponents,
+            cycles: dto.evaluationComponents.cycles.map((c) => ({
+              ...c,
+              mandatory: c.mandatory !== false,
+            })),
+          };
+        } else {
+          targetEntity.evaluationComponents = dto.evaluationComponents;
+        }
       } else {
         targetEntity.evaluationComponents = dto.evaluationComponents === null ? null : targetEntity.evaluationComponents;
       }
@@ -1351,6 +1373,7 @@ class RegulationInternalSettingsService {
           cycleId,
           cycleName,
           cycleCode,
+          mandatory: cycle.mandatory !== false,
           score: Number(cycleScore.toFixed(2)),
           items: itemScores,
           formulaStep: cycleFormula,
