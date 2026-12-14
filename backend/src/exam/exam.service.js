@@ -773,7 +773,9 @@ class ExamService {
     }
     async getInternalNotificationOptions(regulationId, actor) {
         await this.regulationsService.findOne(Number(regulationId), actor);
-        return this.subjectsService.findAllMappings({ regulationId: Number(regulationId) });
+        const mappings = await this.subjectsService.findAllMappings({ regulationId: Number(regulationId) });
+        // Exclude external-only subjects (internalMarks <= 0) from internal exam notifications
+        return (mappings || []).filter((m) => Number(m.subject?.internalMarks ?? 0) > 0);
     }
     async findOne(id, actor) {
         const exam = await this.examRepo.findOne({

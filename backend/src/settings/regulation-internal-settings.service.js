@@ -153,6 +153,7 @@ class RegulationInternalSettingsService {
       courseId: row.courseId ? Number(row.courseId) : null,
       courseName: row.courseName || null,
       yearOfStudy: row.yearOfStudy ? Number(row.yearOfStudy) : null,
+      subjectType: row.subjectType ? String(row.subjectType).trim().toLowerCase() : null,
       numInternals: Number(row.numInternals ?? (row.minMidsRequired ?? 2)),
       minPassPercentage,
 
@@ -215,9 +216,29 @@ class RegulationInternalSettingsService {
   /**
    * Ensure the Global Default row exists in DB, or return fallback
    */
-  async getGlobalDefault() {
+  async getGlobalDefault(subjectType = null) {
+    const normalizedSt =
+      subjectType && String(subjectType).trim().toUpperCase() !== 'ALL'
+        ? String(subjectType).trim().toLowerCase()
+        : null;
+
+    if (normalizedSt) {
+      const typedGlobal = await this.repo.findOne({
+        where: [
+          { regulationId: IsNull(), subjectType: normalizedSt },
+          { regulationCode: 'GLOBAL_DEFAULT', subjectType: normalizedSt },
+        ],
+      });
+      if (typedGlobal) {
+        return this.normalizeRecord(typedGlobal, false, false, 'GLOBAL');
+      }
+    }
+
     let globalRow = await this.repo.findOne({
-      where: [{ regulationId: IsNull() }, { regulationCode: 'GLOBAL_DEFAULT' }],
+      where: [
+        { regulationId: IsNull(), subjectType: IsNull() },
+        { regulationCode: 'GLOBAL_DEFAULT', subjectType: IsNull() },
+      ],
     });
 
     if (!globalRow) {
@@ -250,6 +271,44 @@ class RegulationInternalSettingsService {
     const allCustomSettings = await this.repo.find({
       order: { regulationCode: 'ASC', courseId: 'ASC', yearOfStudy: 'ASC', id: 'ASC' },
     });
+
+    // Load subject types and marks distribution per regulation from subjects table
+    const subjectTypesByRegId = new Map();
+    const subjectMarksByRegAndType = new Map();
+    try {
+      const subjectRows = await this.repo.manager.query(
+        `SELECT id, regulationId, courseId, yearOfStudy, code, name,
+                LOWER(TRIM(type)) AS subjectType,
+                internalMarks, externalMarks, totalMarks
+         FROM subjects
+         WHERE regulationId IS NOT NULL AND type IS NOT NULL AND TRIM(type) != ''
+         ORDER BY code ASC`,
+      );
+      for (const r of subjectRows || []) {
+        const rId = Number(r.regulationId);
+        const st = String(r.subjectType || '').trim().toLowerCase();
+        if (!rId || !st) continue;
+
+        if (!subjectTypesByRegId.has(rId)) subjectTypesByRegId.set(rId, new Set());
+        subjectTypesByRegId.get(rId).add(st);
+
+        if (!subjectMarksByRegAndType.has(rId)) subjectMarksByRegAndType.set(rId, new Map());
+        const typeMap = subjectMarksByRegAndType.get(rId);
+        if (!typeMap.has(st)) typeMap.set(st, []);
+        typeMap.get(st).push({
+          id: Number(r.id),
+          code: String(r.code || ''),
+          name: String(r.name || ''),
+          courseId: r.courseId ? Number(r.courseId) : null,
+          yearOfStudy: r.yearOfStudy ? Number(r.yearOfStudy) : null,
+          internalMarks: Number(r.internalMarks ?? 0),
+          externalMarks: Number(r.externalMarks ?? 0),
+          totalMarks: Number(r.totalMarks ?? 0),
+        });
+      }
+    } catch {
+      // Subjects table optional fallback
+    }
 
     // Load all regulation scopes to discover courses under each regulation
     let allScopes = [];
@@ -321,9 +380,12 @@ class RegulationInternalSettingsService {
         customSettingsByRegId.get(reg.code.toUpperCase().trim()) ||
         [];
 
-      // Find regulation-level override (courseId is null, yearOfStudy is null)
+      // Find regulation-level override (courseId is null, yearOfStudy is null, subjectType is null)
       const regLevelCustom = customList.find(
-        (s) => (s.courseId == null || s.courseId === 0) && (s.yearOfStudy == null || s.yearOfStudy === 0)
+        (s) =>
+          (s.courseId == null || s.courseId === 0) &&
+          (s.yearOfStudy == null || s.yearOfStudy === 0) &&
+          !s.subjectType,
       );
 
       const regBaseSetting = regLevelCustom
@@ -388,7 +450,7 @@ class RegulationInternalSettingsService {
               const matchCourse =
                 (s.courseId != null && courseId != null && Number(s.courseId) === Number(courseId)) ||
                 (s.courseName && courseInfo.courseName && s.courseName.trim().toLowerCase() === courseInfo.courseName.trim().toLowerCase());
-              return matchCourse && s.yearOfStudy != null;
+              return matchCourse && s.yearOfStudy != null && !s.subjectType;
             })
             .map((s) => Number(s.yearOfStudy))
         );
@@ -397,12 +459,12 @@ class RegulationInternalSettingsService {
           : estimateCourseTotalYears(courseInfo.courseName);
         const totalYears = Math.max(estimatedYears, maxConfiguredYear, 1);
 
-        // Find course-level override (course matches, yearOfStudy is null)
+        // Find course-level override (course matches, yearOfStudy is null, subjectType is null)
         const courseCustom = customList.find((s) => {
           const matchCourse =
             (s.courseId != null && courseId != null && Number(s.courseId) === Number(courseId)) ||
             (s.courseName && courseInfo.courseName && s.courseName.trim().toLowerCase() === courseInfo.courseName.trim().toLowerCase());
-          return matchCourse && (s.yearOfStudy == null || Number(s.yearOfStudy) === 0);
+          return matchCourse && (s.yearOfStudy == null || Number(s.yearOfStudy) === 0) && !s.subjectType;
         });
 
         const courseSetting = courseCustom
@@ -441,7 +503,7 @@ class RegulationInternalSettingsService {
             const matchCourse =
               (s.courseId != null && courseId != null && Number(s.courseId) === Number(courseId)) ||
               (s.courseName && courseInfo.courseName && s.courseName.trim().toLowerCase() === courseInfo.courseName.trim().toLowerCase());
-            return matchCourse && Number(s.yearOfStudy) === y;
+            return matchCourse && Number(s.yearOfStudy) === y && !s.subjectType;
           });
 
           if (yearCustom) {
@@ -516,14 +578,75 @@ class RegulationInternalSettingsService {
         });
       }
 
+      const subjectTypeSettings = customList
+        .filter((s) => Boolean(s.subjectType))
+        .map((s) =>
+          this.normalizeRecord(
+            { ...s, regulationId: reg.id, regulationCode: reg.code, regulationName: reg.name },
+            true,
+            false,
+            s.yearOfStudy ? 'YEAR' : s.courseId ? 'COURSE' : 'REGULATION',
+          ),
+        );
+
+      const regSubjectTypesSet = new Set(subjectTypesByRegId.get(reg.id) || []);
+      for (const st of subjectTypeSettings) {
+        if (st.subjectType) regSubjectTypesSet.add(st.subjectType.toLowerCase());
+      }
+
+      const regTypeMap = subjectMarksByRegAndType.get(reg.id) || new Map();
+      const subjectTypeMarksSummary = {};
+      for (const [stCode, subs] of regTypeMap.entries()) {
+        // Exclude external-only subjects (internalMarks <= 0) from internal setup marks grouping
+        const internalSubs = subs.filter((sub) => Number(sub.internalMarks ?? 0) > 0);
+        const externalOnlyCount = subs.length - internalSubs.length;
+
+        const groupsMap = new Map();
+        for (const sub of internalSubs) {
+          const key = `${sub.internalMarks}::${sub.externalMarks}::${sub.totalMarks}`;
+          if (!groupsMap.has(key)) {
+            groupsMap.set(key, {
+              internalMarks: sub.internalMarks,
+              externalMarks: sub.externalMarks,
+              totalMarks: sub.totalMarks,
+              count: 0,
+              subjects: [],
+            });
+          }
+          const grp = groupsMap.get(key);
+          grp.count += 1;
+          grp.subjects.push(sub);
+        }
+        const markGroups = Array.from(groupsMap.values()).sort((a, b) => b.count - a.count);
+        const primary = markGroups[0] || { internalMarks: 40, externalMarks: 60, totalMarks: 100 };
+        subjectTypeMarksSummary[stCode] = {
+          subjectType: stCode,
+          subjectCount: internalSubs.length,
+          externalOnlyCount,
+          isUniform: markGroups.length <= 1,
+          defaultInternalMarks: primary.internalMarks,
+          defaultExternalMarks: primary.externalMarks,
+          defaultTotalMarks: primary.totalMarks,
+          markGroups,
+        };
+      }
+
       return {
         ...regBaseSetting,
         courses,
+        subjectTypeSettings,
+        availableSubjectTypes: Array.from(regSubjectTypesSet),
+        subjectTypeMarksSummary,
       };
     });
 
+    const globalSubjectTypeRows = allCustomSettings
+      .filter((s) => (s.regulationId == null || s.regulationCode === 'GLOBAL_DEFAULT') && Boolean(s.subjectType))
+      .map((s) => this.normalizeRecord(s, true, false, 'GLOBAL'));
+
     return {
       globalDefault,
+      globalSubjectTypeSettings: globalSubjectTypeRows,
       regulations: regulationList,
     };
   }
@@ -535,8 +658,12 @@ class RegulationInternalSettingsService {
    * 3. Regulation-Level Override: (regulation, course = null, year = null)
    * 4. Global Default Fallback
    */
-  async getSettingForRegulation(regulationIdOrCode, courseIdOrName = null, yearOfStudy = null) {
-    const globalDefault = await this.getGlobalDefault();
+  async getSettingForRegulation(regulationIdOrCode, courseIdOrName = null, yearOfStudy = null, subjectType = null) {
+    const normalizedSt =
+      subjectType && String(subjectType).trim().toUpperCase() !== 'ALL'
+        ? String(subjectType).trim().toLowerCase()
+        : null;
+    const globalDefault = await this.getGlobalDefault(normalizedSt);
 
     if (!regulationIdOrCode || regulationIdOrCode === 'GLOBAL_DEFAULT') {
       return globalDefault;
@@ -561,20 +688,54 @@ class RegulationInternalSettingsService {
     const numericCourseId = courseIdOrName && !isNaN(parseInt(courseIdOrName, 10)) ? parseInt(courseIdOrName, 10) : null;
     const courseNameStr = courseIdOrName && isNaN(parseInt(courseIdOrName, 10)) ? String(courseIdOrName).trim() : null;
 
-    // 1. Try finding Year-specific override: (regulation, course, year)
-    if (numericYear && (numericCourseId || courseNameStr)) {
+    const tryFind = async (opts) => {
       const qb = this.repo.createQueryBuilder('s')
-        .where('(s.regulationId = :regId OR UPPER(s.regulationCode) = :regCode)', { regId, regCode })
-        .andWhere('s.yearOfStudy = :year', { year: numericYear });
-      if (numericCourseId) {
-        qb.andWhere('(s.courseId = :cId OR LOWER(s.courseName) = LOWER(:cName))', {
-          cId: numericCourseId,
-          cName: courseNameStr || '',
-        });
+        .where('(s.regulationId = :regId OR UPPER(s.regulationCode) = :regCode)', { regId, regCode });
+
+      if (opts.year) {
+        qb.andWhere('s.yearOfStudy = :year', { year: opts.year });
       } else {
-        qb.andWhere('LOWER(s.courseName) = LOWER(:cName)', { cName: courseNameStr });
+        qb.andWhere('(s.yearOfStudy IS NULL OR s.yearOfStudy = 0)');
       }
-      const match = await qb.getOne();
+
+      if (opts.useCourse) {
+        if (numericCourseId) {
+          qb.andWhere('(s.courseId = :cId OR LOWER(s.courseName) = LOWER(:cName))', {
+            cId: numericCourseId,
+            cName: courseNameStr || '',
+          });
+        } else {
+          qb.andWhere('LOWER(s.courseName) = LOWER(:cName)', { cName: courseNameStr });
+        }
+      } else {
+        qb.andWhere('(s.courseId IS NULL OR s.courseId = 0)');
+      }
+
+      if (opts.subjectType) {
+        qb.andWhere('LOWER(s.subjectType) = LOWER(:st)', { st: opts.subjectType });
+      } else {
+        qb.andWhere('(s.subjectType IS NULL OR s.subjectType = \'\')');
+      }
+
+      return qb.getOne();
+    };
+
+    const hasCourse = Boolean(numericCourseId || courseNameStr);
+
+    // 1. Year-specific override (subjectType first, then default)
+    if (numericYear && hasCourse) {
+      if (normalizedSt) {
+        const matchSt = await tryFind({ year: numericYear, useCourse: true, subjectType: normalizedSt });
+        if (matchSt) {
+          return this.normalizeRecord(
+            { ...matchSt, regulationId: regId, regulationCode: regCode, regulationName: regName },
+            true,
+            false,
+            'YEAR',
+          );
+        }
+      }
+      const match = await tryFind({ year: numericYear, useCourse: true, subjectType: null });
       if (match) {
         return this.normalizeRecord(
           { ...match, regulationId: regId, regulationCode: regCode, regulationName: regName },
@@ -585,20 +746,20 @@ class RegulationInternalSettingsService {
       }
     }
 
-    // 2. Try finding Course-level override: (regulation, course, year IS NULL)
-    if (numericCourseId || courseNameStr) {
-      const qb = this.repo.createQueryBuilder('s')
-        .where('(s.regulationId = :regId OR UPPER(s.regulationCode) = :regCode)', { regId, regCode })
-        .andWhere('(s.yearOfStudy IS NULL OR s.yearOfStudy = 0)');
-      if (numericCourseId) {
-        qb.andWhere('(s.courseId = :cId OR LOWER(s.courseName) = LOWER(:cName))', {
-          cId: numericCourseId,
-          cName: courseNameStr || '',
-        });
-      } else {
-        qb.andWhere('LOWER(s.courseName) = LOWER(:cName)', { cName: courseNameStr });
+    // 2. Course-level override (subjectType first, then default)
+    if (hasCourse) {
+      if (normalizedSt) {
+        const matchSt = await tryFind({ year: null, useCourse: true, subjectType: normalizedSt });
+        if (matchSt) {
+          return this.normalizeRecord(
+            { ...matchSt, regulationId: regId, regulationCode: regCode, regulationName: regName },
+            true,
+            false,
+            'COURSE',
+          );
+        }
       }
-      const match = await qb.getOne();
+      const match = await tryFind({ year: null, useCourse: true, subjectType: null });
       if (match) {
         return this.normalizeRecord(
           { ...match, regulationId: regId, regulationCode: regCode, regulationName: regName },
@@ -609,13 +770,20 @@ class RegulationInternalSettingsService {
       }
     }
 
-    // 3. Try finding Regulation-level override: (regulation, courseId IS NULL, year IS NULL)
-    const regMatch = await this.repo.createQueryBuilder('s')
-      .where('(s.regulationId = :regId OR UPPER(s.regulationCode) = :regCode)', { regId, regCode })
-      .andWhere('(s.courseId IS NULL OR s.courseId = 0)')
-      .andWhere('(s.yearOfStudy IS NULL OR s.yearOfStudy = 0)')
-      .getOne();
+    // 3. Regulation-level override (subjectType first, then default)
+    if (normalizedSt) {
+      const regMatchSt = await tryFind({ year: null, useCourse: false, subjectType: normalizedSt });
+      if (regMatchSt && regMatchSt.regulationCode !== 'GLOBAL_DEFAULT') {
+        return this.normalizeRecord(
+          { ...regMatchSt, regulationId: regId, regulationCode: regCode, regulationName: regName },
+          true,
+          false,
+          'REGULATION',
+        );
+      }
+    }
 
+    const regMatch = await tryFind({ year: null, useCourse: false, subjectType: null });
     if (regMatch && regMatch.regulationCode !== 'GLOBAL_DEFAULT') {
       return this.normalizeRecord(
         { ...regMatch, regulationId: regId, regulationCode: regCode, regulationName: regName },
@@ -652,6 +820,7 @@ class RegulationInternalSettingsService {
       courseId: entity.courseId ? Number(entity.courseId) : null,
       courseName: entity.courseName || null,
       yearOfStudy: entity.yearOfStudy ? Number(entity.yearOfStudy) : null,
+      subjectType: entity.subjectType ? String(entity.subjectType).trim().toLowerCase() : null,
       numInternals: Number(entity.numInternals ?? 2),
       minPassPercentage: Number(entity.minPassPercentage ?? 40.0),
       calculationMethod: entity.calculationMethod,
@@ -678,6 +847,7 @@ class RegulationInternalSettingsService {
     const map = {
       courseName: 'Target Course',
       yearOfStudy: 'Target Year of Study',
+      subjectType: 'Subject Type',
       numInternals: 'Number of Internal Mids',
       minPassPercentage: 'Internal Pass Target %',
       maxInternalMarks: 'Max Internal Marks (CIE)',
@@ -863,6 +1033,30 @@ class RegulationInternalSettingsService {
     const courseId = dto.courseId ? Number(dto.courseId) : null;
     const courseName = dto.courseName ? String(dto.courseName).trim() : null;
     const yearOfStudy = dto.yearOfStudy ? Number(dto.yearOfStudy) : null;
+    let subjectType =
+      dto.subjectType && String(dto.subjectType).trim() && String(dto.subjectType).trim().toUpperCase() !== 'ALL'
+        ? String(dto.subjectType).trim().toLowerCase()
+        : null;
+
+    // Validate subjectType against active subject_types catalog
+    if (subjectType) {
+      const stRows = await this.repo.manager.query(
+        'SELECT code, name, status FROM subject_types WHERE LOWER(code) = LOWER(?) LIMIT 1',
+        [subjectType],
+      );
+      if (!stRows || stRows.length === 0) {
+        throw AppError.badRequest(
+          `Invalid subject type "${dto.subjectType}". Please select an active subject type from Subjects.`,
+        );
+      }
+      if (String(stRows[0].status).toLowerCase() !== 'active') {
+        throw AppError.badRequest(
+          `Subject type "${stRows[0].name}" is inactive and cannot be used for regulation setup.`,
+        );
+      }
+      subjectType = String(stRows[0].code).trim().toLowerCase();
+    }
+
     const numInternals = Math.max(1, Number(dto.numInternals ?? 2));
 
     // Internal validations
@@ -955,13 +1149,17 @@ class RegulationInternalSettingsService {
     if (!targetEntity) {
       if (isGlobal) {
         targetEntity = await this.repo.findOne({
-          where: [{ regulationId: IsNull() }, { regulationCode: 'GLOBAL_DEFAULT' }],
+          where: [
+            { regulationId: IsNull(), subjectType: subjectType ? subjectType : IsNull() },
+            { regulationCode: 'GLOBAL_DEFAULT', subjectType: subjectType ? subjectType : IsNull() },
+          ],
         });
         if (!targetEntity) {
           targetEntity = this.repo.create({
             regulationId: null,
             regulationCode: 'GLOBAL_DEFAULT',
             regulationName: 'Global Default (All Regulations)',
+            subjectType,
           });
         }
       } else {
@@ -975,6 +1173,7 @@ class RegulationInternalSettingsService {
           regulationId: regId,
           courseId: courseId ? courseId : IsNull(),
           yearOfStudy: yearOfStudy ? yearOfStudy : IsNull(),
+          subjectType: subjectType ? subjectType : IsNull(),
         };
 
         targetEntity = await this.repo.findOne({ where: whereObj });
@@ -987,6 +1186,7 @@ class RegulationInternalSettingsService {
             courseId,
             courseName,
             yearOfStudy,
+            subjectType,
           });
         } else {
           if (regRecord) {
@@ -1006,6 +1206,7 @@ class RegulationInternalSettingsService {
     targetEntity.courseId = courseId;
     targetEntity.courseName = courseName;
     targetEntity.yearOfStudy = yearOfStudy;
+    targetEntity.subjectType = subjectType;
     targetEntity.numInternals = numInternals;
     targetEntity.minPassPercentage = minPassPercentage;
 

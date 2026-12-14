@@ -47,6 +47,7 @@ const RegulationInternalSetting = new EntitySchema({
     courseId: { type: 'int', nullable: true }, // null indicates all courses under regulation
     courseName: { type: 'varchar', length: 255, nullable: true },
     yearOfStudy: { type: 'int', nullable: true }, // null indicates all years for this course
+    subjectType: { type: 'varchar', length: 50, nullable: true }, // null indicates all subject types (default)
     numInternals: { type: 'int', default: 2 }, // How many internal mid exams conducted/evaluated
     calculationMethod: {
       type: 'varchar',

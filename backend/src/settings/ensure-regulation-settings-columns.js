@@ -18,6 +18,10 @@ const REGULATION_SETTINGS_COLUMNS = [
     definition: "INT NULL COMMENT 'Year of study (1, 2, 3, 4) for year-wise assessment scheme; NULL for all years'",
   },
   {
+    name: 'subjectType',
+    definition: "VARCHAR(50) NULL COMMENT 'Subject type code (e.g. theory, laboratory, practical); NULL for all types'",
+  },
+  {
     name: 'numInternals',
     definition: "INT NOT NULL DEFAULT 2 COMMENT 'How many internal mid examinations conducted/evaluated'",
   },

@@ -146,6 +146,36 @@ export interface RegulationCourseSetting {
   years: RegulationYearSetting[];
 }
 
+export interface SubjectMarkGroupItem {
+  id: number;
+  code: string;
+  name: string;
+  courseId: number | null;
+  yearOfStudy: number | null;
+  internalMarks: number;
+  externalMarks: number;
+  totalMarks: number;
+}
+
+export interface SubjectTypeMarksGroup {
+  internalMarks: number;
+  externalMarks: number;
+  totalMarks: number;
+  count: number;
+  subjects: SubjectMarkGroupItem[];
+}
+
+export interface SubjectTypeMarksSummary {
+  subjectType: string;
+  subjectCount: number;
+  externalOnlyCount?: number;
+  isUniform: boolean;
+  defaultInternalMarks: number;
+  defaultExternalMarks: number;
+  defaultTotalMarks: number;
+  markGroups: SubjectTypeMarksGroup[];
+}
+
 export interface RegulationInternalSetting {
   id: number | null;
   regulationId: number | null;
@@ -155,6 +185,7 @@ export interface RegulationInternalSetting {
   courseName?: string | null;
   yearOfStudy?: number | null;
   yearsOfStudy?: number[] | null;
+  subjectType?: string | null;
   numInternals?: number;
   minPassPercentage?: number;
 
@@ -199,12 +230,16 @@ export interface RegulationInternalSetting {
 
   // Populated regulation-based courses
   courses?: RegulationCourseSetting[];
+  subjectTypeSettings?: RegulationInternalSetting[];
+  availableSubjectTypes?: string[];
+  subjectTypeMarksSummary?: Record<string, SubjectTypeMarksSummary>;
 }
 
 export type RegulationMarksSetting = RegulationInternalSetting;
 
 export interface RegulationInternalSettingsOverview {
   globalDefault: RegulationInternalSetting;
+  globalSubjectTypeSettings?: RegulationInternalSetting[];
   regulations: RegulationInternalSetting[];
 }
 

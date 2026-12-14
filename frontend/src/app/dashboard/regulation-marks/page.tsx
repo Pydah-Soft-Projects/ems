@@ -34,6 +34,7 @@ import {
   UGC_GRADING_SCALE,
   DEFAULT_CUSTOM_VARIABLES,
 } from '@/types/regulation-internals';
+import type { SubjectTypeOption } from '@/types/subject';
 
 const CALCULATION_METHODS: { value: CalculationMethod; label: string; description: string }[] = [
   {
@@ -384,6 +385,21 @@ export default function RegulationMarksPage() {
   const [formulaTargetRegCode, setFormulaTargetRegCode] = useState<string>('GLOBAL_DEFAULT');
   const [formulaTargetCourseId, setFormulaTargetCourseId] = useState<string>('');
   const [formulaTargetYear, setFormulaTargetYear] = useState<string>('');
+  const [formulaTargetSubjectType, setFormulaTargetSubjectType] = useState<string>('');
+  const [subjectTypes, setSubjectTypes] = useState<SubjectTypeOption[]>([]);
+
+  const availableFormulaSubjectTypes = useMemo(() => {
+    const activeTypes = subjectTypes.filter((t) => t.status === 'active');
+    if (formulaTargetRegCode === 'GLOBAL_DEFAULT') return activeTypes;
+    const reg = data?.regulations.find((r) => r.regulationCode === formulaTargetRegCode);
+    const regTypes = reg?.availableSubjectTypes;
+    if (Array.isArray(regTypes) && regTypes.length > 0) {
+      const allowed = new Set(regTypes.map((st) => st.toLowerCase()));
+      const filtered = activeTypes.filter((t) => allowed.has(t.code.toLowerCase()));
+      if (filtered.length > 0) return filtered;
+    }
+    return activeTypes;
+  }, [subjectTypes, formulaTargetRegCode, data?.regulations]);
   const [formulaSelectedYears, setFormulaSelectedYears] = useState<number[]>([]);
   const [formulaComponents, setFormulaComponents] = useState<AssessmentComponent[]>(DEFAULT_ASSESSMENT_COMPONENTS);
 
@@ -466,13 +482,17 @@ export default function RegulationMarksPage() {
   // Form Fields - Grading Structure & Points Evaluation
   const [formGradingScale, setFormGradingScale] = useState<GradePointRule[]>(DEFAULT_GRADING_SCALE);
 
-  // Load Settings
+  // Load Settings & Subject Types
   const loadSettings = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-      const res = await api.getRegulationMarksSettings();
+      const [res, types] = await Promise.all([
+        api.getRegulationMarksSettings(),
+        api.getSubjectTypes().catch(() => [] as SubjectTypeOption[]),
+      ]);
       setData(res);
+      setSubjectTypes(Array.isArray(types) ? types : []);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load regulation marks settings');
     } finally {
@@ -986,16 +1006,46 @@ export default function RegulationMarksPage() {
   };
 
   const loadScopeIntoFormulaBuilder = useCallback(
-    (regCode: string, courseId?: number | null, year?: number | null) => {
+    (regCode: string, courseId?: number | null, year?: number | null, subjectType?: string | null) => {
       if (!data) return;
 
+      const normalizedSt =
+        subjectType && subjectType.trim() && subjectType.trim().toUpperCase() !== 'ALL'
+          ? subjectType.trim().toLowerCase()
+          : null;
+
       let s: RegulationInternalSetting | null = null;
+      let foundSubjectTypeOverride = false;
+      const reg = regCode === 'GLOBAL_DEFAULT' ? null : data.regulations.find((r) => r.regulationCode === regCode) || null;
       if (regCode === 'GLOBAL_DEFAULT') {
-        s = data.globalDefault || null;
+        if (normalizedSt && Array.isArray(data.globalSubjectTypeSettings)) {
+          s =
+            data.globalSubjectTypeSettings.find(
+              (st) => (st.subjectType || '').toLowerCase() === normalizedSt,
+            ) || null;
+          if (s) foundSubjectTypeOverride = true;
+        }
+        if (!s) {
+          s = data.globalDefault || null;
+        }
       } else {
-        const reg = data.regulations.find((r) => r.regulationCode === regCode);
         if (reg) {
-          if (courseId) {
+          if (normalizedSt && Array.isArray(reg.subjectTypeSettings)) {
+            const stList = reg.subjectTypeSettings.filter(
+              (st) => (st.subjectType || '').toLowerCase() === normalizedSt,
+            );
+            if (courseId && year) {
+              s = stList.find((st) => Number(st.courseId) === courseId && Number(st.yearOfStudy) === year) || null;
+            }
+            if (!s && courseId) {
+              s = stList.find((st) => Number(st.courseId) === courseId && !st.yearOfStudy) || null;
+            }
+            if (!s) {
+              s = stList.find((st) => !st.courseId && !st.yearOfStudy) || null;
+            }
+            if (s) foundSubjectTypeOverride = true;
+          }
+          if (!s && courseId) {
             const course = reg.courses?.find((c) => c.courseId === courseId);
             if (course) {
               if (year) {
@@ -1014,12 +1064,37 @@ export default function RegulationMarksPage() {
 
       if (!s) return;
 
-      if (s.maxInternalMarks != null) setFormulaMaxInternal(String(s.maxInternalMarks));
+      const typeMarksSummary = normalizedSt ? reg?.subjectTypeMarksSummary?.[normalizedSt] : undefined;
+      const shouldAutoFillFromSubjects =
+        !foundSubjectTypeOverride &&
+        typeMarksSummary &&
+        typeMarksSummary.subjectCount > 0 &&
+        (typeMarksSummary.defaultInternalMarks > 0 || typeMarksSummary.defaultExternalMarks > 0);
+
+      const resolvedMaxInt = shouldAutoFillFromSubjects
+        ? typeMarksSummary.defaultInternalMarks
+        : (s.maxInternalMarks ?? 40);
+      const resolvedMaxExt = shouldAutoFillFromSubjects
+        ? typeMarksSummary.defaultExternalMarks
+        : (s.maxExternalMarks ?? 60);
+      const resolvedTotal = Number((resolvedMaxInt + resolvedMaxExt).toFixed(2));
+      const extPassPct = s.minExternalPassPercentage ?? 35;
+      const totPassPct = s.minTotalPassPercentage ?? 40;
+
+      setFormulaMaxInternal(String(resolvedMaxInt));
       if (s.minPassPercentage != null) setFormulaMinPassPct(String(s.minPassPercentage));
-      if (s.maxExternalMarks != null) setFormulaMaxExternal(String(s.maxExternalMarks));
-      if (s.minExternalPassMarks != null) setFormulaMinPassExternal(String(s.minExternalPassMarks));
+      setFormulaMaxExternal(String(resolvedMaxExt));
+      setFormulaMinPassExternal(
+        shouldAutoFillFromSubjects
+          ? String(Math.round((resolvedMaxExt * extPassPct) / 100))
+          : String(s.minExternalPassMarks ?? 21),
+      );
       if (s.minExternalPassPercentage != null) setFormulaMinPassExternalPct(String(s.minExternalPassPercentage));
-      if (s.maxTotalMarks != null) setFormulaMaxTotal(String(s.maxTotalMarks));
+      setFormulaMaxTotal(String(resolvedTotal));
+      if (shouldAutoFillFromSubjects) {
+        setFormulaMinPassTotalPct(String(totPassPct));
+        setFormulaMinPassTotal(String(Math.round((resolvedTotal * totPassPct) / 100)));
+      }
       if (s.passStrategy) setFormulaPassStrategy(s.passStrategy as any);
       if (s.requireExternalPass !== undefined) setFormulaRequireExternalPass(s.requireExternalPass);
 
@@ -1082,12 +1157,19 @@ export default function RegulationMarksPage() {
     [data],
   );
 
-  const handleOpenFormulaBuilder = (regCode: string, courseId?: number | null, year?: number | null) => {
+  const handleOpenFormulaBuilder = (
+    regCode: string,
+    courseId?: number | null,
+    year?: number | null,
+    subjectType?: string | null,
+  ) => {
+    const st = subjectType || '';
     setFormulaTargetRegCode(regCode);
     setFormulaTargetCourseId(courseId ? String(courseId) : '');
     setFormulaTargetYear(year ? String(year) : '');
     setFormulaSelectedYears(year ? [year] : []);
-    loadScopeIntoFormulaBuilder(regCode, courseId, year);
+    setFormulaTargetSubjectType(st);
+    loadScopeIntoFormulaBuilder(regCode, courseId, year, st || null);
     setActiveMainTab('formula-builder');
   };
 
@@ -2040,6 +2122,27 @@ export default function RegulationMarksPage() {
       };
     }
 
+    const normalizedSubjectType = formulaTargetSubjectType.trim().toLowerCase() || null;
+    if (normalizedSubjectType) {
+      const matchedType = subjectTypes.find(
+        (t) => t.code.trim().toLowerCase() === normalizedSubjectType,
+      );
+      if (!matchedType) {
+        toast.push(
+          `Invalid subject type "${formulaTargetSubjectType}". Please select a valid subject type.`,
+          'danger',
+        );
+        return;
+      }
+      if (matchedType.status !== 'active') {
+        toast.push(
+          `Subject type "${matchedType.name}" is inactive and cannot be used in regulation setup.`,
+          'danger',
+        );
+        return;
+      }
+    }
+
     const formulaStr = generateFormulaPreview(evalComponentsPayload, maxInt);
 
     try {
@@ -2052,6 +2155,7 @@ export default function RegulationMarksPage() {
         courseName: matchedCourse ? matchedCourse.courseName : null,
         yearOfStudy: yOfStudy,
         yearsOfStudy: multiYears,
+        subjectType: normalizedSubjectType,
         numInternals: formulaComponents.find(c => c.code.toLowerCase().includes('mid'))?.count || 2,
         calculationMethod: 'AVERAGE_ALL_MIDS',
         maxInternalMarks: maxInt,
@@ -2080,7 +2184,8 @@ export default function RegulationMarksPage() {
         ? `Year ${yOfStudy}`
         : 'All Years';
 
-      toast.push(`Custom formula & External SEE setup saved successfully for ${formulaTargetRegCode}${matchedCourse ? ` / ${matchedCourse.courseName}` : ''} (${yearLabel})`, 'success');
+      const stLabel = normalizedSubjectType ? ` [${normalizedSubjectType}]` : '';
+      toast.push(`Custom formula & External SEE setup saved successfully for ${formulaTargetRegCode}${matchedCourse ? ` / ${matchedCourse.courseName}` : ''}${stLabel} (${yearLabel})`, 'success');
       void loadSettings();
       void loadHistory();
     } catch (err) {
@@ -2162,6 +2267,7 @@ export default function RegulationMarksPage() {
               formulaTargetRegCode,
               formulaTargetCourseId ? parseInt(formulaTargetCourseId, 10) : null,
               formulaTargetYear ? parseInt(formulaTargetYear, 10) : null,
+              formulaTargetSubjectType || null,
             );
             setActiveMainTab('formula-builder');
           }}
@@ -2468,6 +2574,54 @@ export default function RegulationMarksPage() {
                             </Button>
                           </div>
                         </div>
+
+                        {/* Subject-Type Internal Setups Strip (Regulation-wise) */}
+                        {(() => {
+                          const regTypes = reg.availableSubjectTypes || [];
+                          const stSettings = reg.subjectTypeSettings || [];
+                          const displayCodes = Array.from(
+                            new Set([
+                              ...regTypes.map((t) => t.toLowerCase()),
+                              ...stSettings.map((s) => (s.subjectType || '').toLowerCase()).filter(Boolean),
+                            ]),
+                          );
+                          if (displayCodes.length === 0 && stSettings.length === 0) return null;
+                          return (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <span className="text-[11px] font-bold text-slate-600">
+                                Subject-Type Internal Setups:
+                              </span>
+                              {displayCodes.map((code) => {
+                                const typeObj = subjectTypes.find((t) => t.code.toLowerCase() === code);
+                                const label = typeObj?.name || code.toUpperCase();
+                                const customSetting = stSettings.find(
+                                  (s) => (s.subjectType || '').toLowerCase() === code && !s.courseId && !s.yearOfStudy,
+                                ) || stSettings.find((s) => (s.subjectType || '').toLowerCase() === code);
+                                return (
+                                  <button
+                                    key={code}
+                                    type="button"
+                                    onClick={() => handleOpenFormulaBuilder(reg.regulationCode, null, null, code)}
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer ${
+                                      customSetting
+                                        ? 'bg-indigo-50 border-indigo-200 text-indigo-900 hover:bg-indigo-100'
+                                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                                    }`}
+                                    title={`Configure ${label} internal & external marks for ${reg.regulationCode}`}
+                                  >
+                                    <span>{label}</span>
+                                    <span className="opacity-60">•</span>
+                                    <span className="font-mono text-[10px]">
+                                      {customSetting
+                                        ? `${customSetting.maxInternalMarks} Int + ${customSetting.maxExternalMarks} Ext`
+                                        : 'Inherits Baseline'}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
 
                         {/* ACCORDION CONTENT: REGULATION-BASED COURSES & YEAR-WISE SETUP */}
                         {isExpanded && (
@@ -2915,6 +3069,9 @@ export default function RegulationMarksPage() {
                       : formulaTargetRegCode === 'GLOBAL_DEFAULT'
                       ? 'Global Default'
                       : `${formulaTargetRegCode} Baseline`}
+                    {formulaTargetSubjectType
+                      ? ` · ${subjectTypes.find((t) => t.code.toLowerCase() === formulaTargetSubjectType.toLowerCase())?.name || formulaTargetSubjectType}`
+                      : ''}
                   </span>
                 </div>
 
@@ -2928,7 +3085,16 @@ export default function RegulationMarksPage() {
                     setFormulaTargetCourseId('');
                     setFormulaTargetYear('');
                     setFormulaSelectedYears([]);
-                    loadScopeIntoFormulaBuilder(nextReg, null, null);
+                    let nextSt = formulaTargetSubjectType;
+                    if (nextSt && nextReg !== 'GLOBAL_DEFAULT') {
+                      const regObj = data?.regulations.find((r) => r.regulationCode === nextReg);
+                      const allowed = regObj?.availableSubjectTypes;
+                      if (Array.isArray(allowed) && allowed.length > 0 && !allowed.includes(nextSt.toLowerCase())) {
+                        nextSt = '';
+                        setFormulaTargetSubjectType('');
+                      }
+                    }
+                    loadScopeIntoFormulaBuilder(nextReg, null, null, nextSt || null);
                   }}
                   className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-slate-50 font-bold text-slate-900 outline-none focus:border-indigo-500"
                 >
@@ -2938,6 +3104,44 @@ export default function RegulationMarksPage() {
                       {r.regulationCode} {r.regulationName ? `— ${r.regulationName}` : ''}
                     </option>
                   ))}
+                </select>
+
+                {/* Subject Type Select (filtered by regulation) */}
+                <select
+                  aria-label="Target Subject Type"
+                  value={formulaTargetSubjectType}
+                  onChange={(e) => {
+                    const nextSt = e.target.value;
+                    setFormulaTargetSubjectType(nextSt);
+                    loadScopeIntoFormulaBuilder(
+                      formulaTargetRegCode,
+                      formulaTargetCourseId ? parseInt(formulaTargetCourseId, 10) : null,
+                      formulaTargetYear ? parseInt(formulaTargetYear, 10) : null,
+                      nextSt || null,
+                    );
+                  }}
+                  className="px-2.5 py-1.5 text-xs rounded-lg border border-indigo-200 bg-indigo-50/60 font-bold text-indigo-950 outline-none focus:border-indigo-500"
+                  title="Subject types available under the selected regulation"
+                >
+                  <option value="">All Subject Types (Default)</option>
+                  {availableFormulaSubjectTypes.map((t) => {
+                    const codeLower = t.code.toLowerCase();
+                    const hasOverride =
+                      formulaTargetRegCode === 'GLOBAL_DEFAULT'
+                        ? data?.globalSubjectTypeSettings?.some(
+                            (st) => (st.subjectType || '').toLowerCase() === codeLower,
+                          )
+                        : data?.regulations
+                            .find((r) => r.regulationCode === formulaTargetRegCode)
+                            ?.subjectTypeSettings?.some(
+                              (st) => (st.subjectType || '').toLowerCase() === codeLower,
+                            );
+                    return (
+                      <option key={t.id} value={codeLower}>
+                        {t.name} ({t.code}){hasOverride ? ' ★' : ''}
+                      </option>
+                    );
+                  })}
                 </select>
 
                 {/* Course Select */}
@@ -2954,6 +3158,7 @@ export default function RegulationMarksPage() {
                         formulaTargetRegCode,
                         nextCourseId ? parseInt(nextCourseId, 10) : null,
                         null,
+                        formulaTargetSubjectType || null,
                       );
                     }}
                     className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-slate-50 font-bold text-slate-900 outline-none focus:border-indigo-500"
@@ -2981,6 +3186,7 @@ export default function RegulationMarksPage() {
                           formulaTargetRegCode,
                           parseInt(formulaTargetCourseId, 10),
                           null,
+                          formulaTargetSubjectType || null,
                         );
                       }}
                       className={`px-2 py-1 text-[11px] rounded-md font-bold transition-all cursor-pointer ${
@@ -3016,6 +3222,7 @@ export default function RegulationMarksPage() {
                                   formulaTargetRegCode,
                                   parseInt(formulaTargetCourseId, 10),
                                   next[0],
+                                  formulaTargetSubjectType || null,
                                 );
                               } else {
                                 setFormulaTargetYear('');
@@ -3023,6 +3230,7 @@ export default function RegulationMarksPage() {
                                   formulaTargetRegCode,
                                   parseInt(formulaTargetCourseId, 10),
                                   null,
+                                  formulaTargetSubjectType || null,
                                 );
                               }
                             }}
@@ -3115,6 +3323,258 @@ export default function RegulationMarksPage() {
             </div>
           </div>
 
+          {/* SEPARATE SUBJECT-TYPE INTERNAL & EXTERNAL SECTIONS FOR REGULATION */}
+          {availableFormulaSubjectTypes.length > 0 && (
+            <div className="p-3.5 rounded-xl border border-indigo-200 bg-white shadow-2xs space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-black uppercase tracking-wide text-indigo-950">
+                    Subject-Type Level Configuration ({formulaTargetRegCode === 'GLOBAL_DEFAULT' ? 'Global Baseline' : formulaTargetRegCode})
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    Each subject type included in this regulation has its own Internal (CIE) &amp; External (SEE) configuration. Click a type to configure its rules below.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormulaTargetSubjectType('');
+                    loadScopeIntoFormulaBuilder(
+                      formulaTargetRegCode,
+                      formulaTargetCourseId ? parseInt(formulaTargetCourseId, 10) : null,
+                      formulaTargetYear ? parseInt(formulaTargetYear, 10) : null,
+                      null,
+                    );
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-colors cursor-pointer ${
+                    !formulaTargetSubjectType
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  All Subject Types (Default)
+                </button>
+              </div>
+
+              <div
+                className={`grid gap-3 ${
+                  availableFormulaSubjectTypes.length === 1
+                    ? 'grid-cols-1'
+                    : availableFormulaSubjectTypes.length === 2
+                    ? 'grid-cols-1 md:grid-cols-2'
+                    : 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3'
+                }`}
+              >
+                {availableFormulaSubjectTypes.map((t) => {
+                  const codeLower = t.code.toLowerCase();
+                  const isActive = formulaTargetSubjectType.toLowerCase() === codeLower;
+                  const regObj =
+                    formulaTargetRegCode === 'GLOBAL_DEFAULT'
+                      ? null
+                      : data?.regulations.find((r) => r.regulationCode === formulaTargetRegCode);
+                  const cIdNum = formulaTargetCourseId ? parseInt(formulaTargetCourseId, 10) : null;
+                  const yNum = formulaTargetYear ? parseInt(formulaTargetYear, 10) : null;
+
+                  const stList =
+                    formulaTargetRegCode === 'GLOBAL_DEFAULT'
+                      ? (data?.globalSubjectTypeSettings || []).filter(
+                          (st) => (st.subjectType || '').toLowerCase() === codeLower,
+                        )
+                      : (regObj?.subjectTypeSettings || []).filter(
+                          (st) => (st.subjectType || '').toLowerCase() === codeLower,
+                        );
+
+                  const matchedSt =
+                    (cIdNum && yNum
+                      ? stList.find((st) => Number(st.courseId) === cIdNum && Number(st.yearOfStudy) === yNum)
+                      : null) ||
+                    (cIdNum ? stList.find((st) => Number(st.courseId) === cIdNum && !st.yearOfStudy) : null) ||
+                    stList.find((st) => !st.courseId && !st.yearOfStudy) ||
+                    null;
+
+                  const baseRef = regObj || data?.globalDefault;
+                  const typeSummary = regObj?.subjectTypeMarksSummary?.[codeLower];
+                  const subjectDerivedRef =
+                    typeSummary && typeSummary.subjectCount > 0 && (typeSummary.defaultInternalMarks > 0 || typeSummary.defaultExternalMarks > 0)
+                      ? {
+                          maxInternalMarks: typeSummary.defaultInternalMarks,
+                          minPassPercentage: baseRef?.minPassPercentage ?? 40,
+                          maxExternalMarks: typeSummary.defaultExternalMarks,
+                          minExternalPassPercentage: baseRef?.minExternalPassPercentage ?? 35,
+                          maxTotalMarks: typeSummary.defaultInternalMarks + typeSummary.defaultExternalMarks,
+                        }
+                      : baseRef;
+
+                  const displaySetting = isActive
+                    ? {
+                        maxInternalMarks: parseFloat(formulaMaxInternal) || 40,
+                        minPassPercentage: parseFloat(formulaMinPassPct) || 40,
+                        maxExternalMarks: parseFloat(formulaMaxExternal) || 60,
+                        minExternalPassPercentage: parseFloat(formulaMinPassExternalPct) || 35,
+                        maxTotalMarks: parseFloat(formulaMaxTotal) || 100,
+                      }
+                    : matchedSt || subjectDerivedRef;
+
+                  return (
+                    <div
+                      key={t.id}
+                      onClick={() => {
+                        setFormulaTargetSubjectType(codeLower);
+                        loadScopeIntoFormulaBuilder(
+                          formulaTargetRegCode,
+                          cIdNum,
+                          yNum,
+                          codeLower,
+                        );
+                      }}
+                      className={`p-3 rounded-xl border transition-all cursor-pointer space-y-2 ${
+                        isActive
+                          ? 'border-indigo-500 bg-indigo-50/50 ring-2 ring-indigo-500/20 shadow-xs'
+                          : 'border-slate-200 bg-slate-50/50 hover:border-indigo-300 hover:bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-black text-slate-900">{t.name}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-200/70 text-[10px] font-mono font-bold text-slate-700 uppercase">
+                            {t.code}
+                          </span>
+                          {typeSummary && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                typeSummary.isUniform
+                                  ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                              }`}
+                            >
+                              {typeSummary.isUniform
+                                ? `${typeSummary.subjectCount} subj · Uniform`
+                                : `${typeSummary.subjectCount} subj · Mixed Marks`}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {matchedSt ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                              Custom Configured
+                            </span>
+                          ) : typeSummary && !typeSummary.isUniform ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                              Check Mixed Marks
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                              {typeSummary ? 'Auto from Subjects' : 'Inherits Baseline'}
+                            </span>
+                          )}
+                          {isActive && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-600 text-white">
+                              Editing
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 text-[11px]">
+                        <div className="p-2 rounded-lg bg-white border border-indigo-100">
+                          <span className="block text-[9px] font-bold uppercase text-indigo-700">1. Internal (CIE)</span>
+                          <span className="font-black text-slate-900">
+                            {displaySetting?.maxInternalMarks ?? 40}M
+                          </span>{' '}
+                          <span className="text-slate-500">({displaySetting?.minPassPercentage ?? 40}%)</span>
+                        </div>
+                        <div className="p-2 rounded-lg bg-white border border-emerald-100">
+                          <span className="block text-[9px] font-bold uppercase text-emerald-700">2. External (SEE)</span>
+                          <span className="font-black text-slate-900">
+                            {displaySetting?.maxExternalMarks ?? 60}M
+                          </span>{' '}
+                          <span className="text-slate-500">({displaySetting?.minExternalPassPercentage ?? 35}%)</span>
+                        </div>
+                        <div className="p-2 rounded-lg bg-white border border-purple-100">
+                          <span className="block text-[9px] font-bold uppercase text-purple-700">Total Scale</span>
+                          <span className="font-black text-slate-900">
+                            {displaySetting?.maxTotalMarks ?? 100}M
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Mixed Subject Marks Alert & Subject Breakdown */}
+              {(() => {
+                if (!formulaTargetSubjectType || formulaTargetRegCode === 'GLOBAL_DEFAULT') return null;
+                const regObj = data?.regulations.find((r) => r.regulationCode === formulaTargetRegCode);
+                const summary = regObj?.subjectTypeMarksSummary?.[formulaTargetSubjectType.toLowerCase()];
+                if (!summary || summary.isUniform || summary.markGroups.length <= 1) return null;
+
+                return (
+                  <div className="p-3 rounded-xl border border-amber-300 bg-amber-50/70 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-black text-amber-950">
+                          Not all {summary.subjectType.toUpperCase()} subjects in {formulaTargetRegCode} have the same marks ({summary.markGroups.length} different mark patterns found)
+                        </span>
+                        <p className="text-[11px] text-amber-800">
+                          Review the subjects below or click Apply on a pattern to set its Internal &amp; External max marks.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {summary.markGroups.map((grp, gIdx) => (
+                        <div
+                          key={`${grp.internalMarks}-${grp.externalMarks}-${gIdx}`}
+                          className="p-2.5 rounded-lg bg-white border border-amber-200 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-slate-900">
+                              {grp.internalMarks} Int + {grp.externalMarks} Ext = {grp.totalMarks || grp.internalMarks + grp.externalMarks} Total
+                              <span className="ml-1.5 text-[10px] font-semibold text-slate-500">
+                                ({grp.count} subject{grp.count === 1 ? '' : 's'})
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormulaMaxInternal(String(grp.internalMarks));
+                                setFormulaMaxExternal(String(grp.externalMarks));
+                                const tot = grp.internalMarks + grp.externalMarks;
+                                setFormulaMaxTotal(String(tot));
+                                const extPct = parseFloat(formulaMinPassExternalPct) || 35;
+                                const totPct = parseFloat(formulaMinPassTotalPct) || 40;
+                                setFormulaMinPassExternal(String(Math.round((grp.externalMarks * extPct) / 100)));
+                                setFormulaMinPassTotal(String(Math.round((tot * totPct) / 100)));
+                              }}
+                              className="px-2 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-950 text-[10px] font-bold border border-amber-300 cursor-pointer"
+                            >
+                              Apply {grp.internalMarks}/{grp.externalMarks}
+                            </button>
+                          </div>
+                          <div className="max-h-28 overflow-y-auto space-y-1 pr-1">
+                            {grp.subjects.map((sub) => (
+                              <div
+                                key={sub.id}
+                                className="flex items-center justify-between gap-2 text-[11px] text-slate-700 bg-slate-50 px-2 py-0.5 rounded border border-slate-100"
+                              >
+                                <span className="truncate">
+                                  <strong className="font-mono text-slate-900">{sub.code}</strong> — {sub.name}
+                                </span>
+                                <span className="shrink-0 font-mono text-[10px] text-slate-600">
+                                  {sub.internalMarks}+{sub.externalMarks}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
           {/* SINGLE-EYE-VIEW 2-COLUMN WORKSPACE */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
             {/* LEFT COLUMN (7/12): DYNAMIC INTERNAL & EXTERNAL CONFIGURATION */}
@@ -3122,13 +3582,61 @@ export default function RegulationMarksPage() {
               {/* 1. DYNAMIC INTERNAL ASSESSMENT CARD */}
               <div className="p-4 rounded-xl border border-indigo-200 bg-white space-y-3 shadow-2xs">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-black text-slate-900 uppercase tracking-wide">
                       1. Internal (CIE) Dynamic Setup
                     </span>
                     <span className="text-[11px] font-mono font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200">
                       /{formulaMaxInternal}M
                     </span>
+                    {/* Regulation-wise Subject Type quick pills inside Internal Setup */}
+                    <div className="inline-flex flex-wrap items-center gap-1 pl-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFormulaTargetSubjectType('');
+                          loadScopeIntoFormulaBuilder(
+                            formulaTargetRegCode,
+                            formulaTargetCourseId ? parseInt(formulaTargetCourseId, 10) : null,
+                            formulaTargetYear ? parseInt(formulaTargetYear, 10) : null,
+                            null,
+                          );
+                        }}
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                          !formulaTargetSubjectType
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        All Types
+                      </button>
+                      {availableFormulaSubjectTypes.map((t) => {
+                        const codeLower = t.code.toLowerCase();
+                        const active = formulaTargetSubjectType.toLowerCase() === codeLower;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => {
+                              setFormulaTargetSubjectType(codeLower);
+                              loadScopeIntoFormulaBuilder(
+                                formulaTargetRegCode,
+                                formulaTargetCourseId ? parseInt(formulaTargetCourseId, 10) : null,
+                                formulaTargetYear ? parseInt(formulaTargetYear, 10) : null,
+                                codeLower,
+                              );
+                            }}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {t.name}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -3707,9 +4215,16 @@ export default function RegulationMarksPage() {
               {/* 2. EXTERNAL (SEE) & OVERALL PASS RULES CARD (COMPACT) */}
               <div className="p-4 rounded-xl border border-emerald-200 bg-white space-y-3 shadow-2xs">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                  <span className="text-xs font-black text-slate-900 uppercase tracking-wide">
-                    2. External (SEE) & Aggregate Pass Rules
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-black text-slate-900 uppercase tracking-wide">
+                      2. External (SEE) &amp; Aggregate Pass Rules
+                    </span>
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                      {formulaTargetSubjectType
+                        ? availableFormulaSubjectTypes.find((t) => t.code.toLowerCase() === formulaTargetSubjectType.toLowerCase())?.name || formulaTargetSubjectType
+                        : 'All Subject Types'}
+                    </span>
+                  </div>
                   <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
                     /{formulaMaxInternal} CIE + /{formulaMaxExternal} SEE = /{formulaMaxTotal} Total
                   </span>

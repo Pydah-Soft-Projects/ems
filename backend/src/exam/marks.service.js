@@ -2723,7 +2723,9 @@ class MarksService {
 
     const details = await this.getNotificationDetails('EXAM', notificationId);
     const enrolledStudents = details?.students || [];
-    const notificationSubjects = details?.subjects || [];
+    const notificationSubjects = (details?.subjects || []).filter(
+      (s) => Number(s.internalMarks ?? 0) > 0,
+    );
 
     // Load regulation internal calculation profile for this exam
     let formula = null;

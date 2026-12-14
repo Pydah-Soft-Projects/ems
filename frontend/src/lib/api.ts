@@ -1809,12 +1809,13 @@ export const api = {
 
   getRegulationInternalSetting(
     regulationIdOrCode: string | number,
-    params?: { courseId?: number; courseName?: string; yearOfStudy?: number }
+    params?: { courseId?: number; courseName?: string; yearOfStudy?: number; subjectType?: string | null }
   ) {
     const q = new URLSearchParams();
     if (params?.courseId) q.set('courseId', String(params.courseId));
     if (params?.courseName) q.set('courseName', params.courseName);
     if (params?.yearOfStudy) q.set('yearOfStudy', String(params.yearOfStudy));
+    if (params?.subjectType) q.set('subjectType', params.subjectType);
     const queryStr = q.toString() ? `?${q.toString()}` : '';
     return request<RegulationInternalSetting>(
       `/settings/regulation-internals/${encodeURIComponent(String(regulationIdOrCode))}${queryStr}`
@@ -1853,7 +1854,7 @@ export const api = {
   },
   getRegulationMarksSetting(
     regulationIdOrCode: string | number,
-    params?: { courseId?: number; courseName?: string; yearOfStudy?: number }
+    params?: { courseId?: number; courseName?: string; yearOfStudy?: number; subjectType?: string | null }
   ) {
     return this.getRegulationInternalSetting(regulationIdOrCode, params);
   },

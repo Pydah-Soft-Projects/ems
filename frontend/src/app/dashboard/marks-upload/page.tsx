@@ -51,13 +51,21 @@ export default function MarksUploadPage() {
   const [selectedSubjectCode, setSelectedSubjectCode] = useState<string>('ALL');
   const [loadingDetails, setLoadingDetails] = useState(false);
 
+  // Exclude external-only subjects (internalMarks <= 0) when uploading INTERNAL marks
+  const tabSubjects = useMemo(() => {
+    if (activeTab === 'INTERNAL') {
+      return notificationSubjects.filter((sub) => Number(sub.internalMarks ?? 0) > 0);
+    }
+    return notificationSubjects;
+  }, [notificationSubjects, activeTab]);
+
   // Filter subjects strictly according to the active course category (THEORY vs LAB)
   const categorySubjects = useMemo(() => {
-    return notificationSubjects.filter((sub) => {
+    return tabSubjects.filter((sub) => {
       const isLab = isLabSubject(sub);
       return courseCategory === 'LAB' ? isLab : !isLab;
     });
-  }, [notificationSubjects, courseCategory]);
+  }, [tabSubjects, courseCategory]);
 
   // File & Parsing state (Mode 1)
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -537,7 +545,7 @@ export default function MarksUploadPage() {
               branches={notificationBranches}
               selectedBranch={selectedBranch}
               onSelectBranch={setSelectedBranch}
-              subjects={notificationSubjects}
+              subjects={tabSubjects}
               selectedSubjectCode={selectedSubjectCode}
               onSelectSubjectCode={setSelectedSubjectCode}
             />
