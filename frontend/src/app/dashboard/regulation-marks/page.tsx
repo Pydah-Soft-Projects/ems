@@ -387,6 +387,11 @@ export default function RegulationMarksPage() {
   const [formulaTargetYear, setFormulaTargetYear] = useState<string>('');
   const [formulaTargetSubjectType, setFormulaTargetSubjectType] = useState<string>('');
   const [subjectTypes, setSubjectTypes] = useState<SubjectTypeOption[]>([]);
+  const [courseWiseModalInfo, setCourseWiseModalInfo] = useState<{
+    regCode: string;
+    subjectTypeCode: string;
+    subjectTypeName: string;
+  } | null>(null);
 
   const availableFormulaSubjectTypes = useMemo(() => {
     const activeTypes = subjectTypes.filter((t) => t.status === 'active');
@@ -1064,7 +1069,12 @@ export default function RegulationMarksPage() {
 
       if (!s) return;
 
-      const typeMarksSummary = normalizedSt ? reg?.subjectTypeMarksSummary?.[normalizedSt] : undefined;
+      const typeMarksSummary = normalizedSt
+        ? (courseId
+            ? reg?.subjectTypeMarksSummaryByCourse?.[String(courseId)]?.[normalizedSt] ||
+              reg?.subjectTypeMarksSummary?.[normalizedSt]
+            : reg?.subjectTypeMarksSummary?.[normalizedSt])
+        : undefined;
       const shouldAutoFillFromSubjects =
         !foundSubjectTypeOverride &&
         typeMarksSummary &&
@@ -3393,7 +3403,10 @@ export default function RegulationMarksPage() {
                     null;
 
                   const baseRef = regObj || data?.globalDefault;
-                  const typeSummary = regObj?.subjectTypeMarksSummary?.[codeLower];
+                  const typeSummary =
+                    (formulaTargetCourseId
+                      ? regObj?.subjectTypeMarksSummaryByCourse?.[formulaTargetCourseId]?.[codeLower]
+                      : undefined) || regObj?.subjectTypeMarksSummary?.[codeLower];
                   const subjectDerivedRef =
                     typeSummary && typeSummary.subjectCount > 0 && (typeSummary.defaultInternalMarks > 0 || typeSummary.defaultExternalMarks > 0)
                       ? {
@@ -3440,17 +3453,29 @@ export default function RegulationMarksPage() {
                             {t.code}
                           </span>
                           {typeSummary && (
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCourseWiseModalInfo({
+                                  regCode: formulaTargetRegCode,
+                                  subjectTypeCode: codeLower,
+                                  subjectTypeName: t.name,
+                                });
+                              }}
+                              title="Click to view course-wise internal & external marks breakdown"
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
                                 typeSummary.isUniform
-                                  ? 'bg-sky-50 text-sky-800 border-sky-200'
-                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                                  ? 'bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200'
+                                  : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
                               }`}
                             >
                               {typeSummary.isUniform
-                                ? `${typeSummary.subjectCount} subj · Uniform`
-                                : `${typeSummary.subjectCount} subj · Mixed Marks`}
-                            </span>
+                                ? typeSummary.differsByCourse
+                                  ? `${typeSummary.subjectCount} subj · Course-Wise Uniform ↗`
+                                  : `${typeSummary.subjectCount} subj · Uniform ↗`
+                                : `${typeSummary.subjectCount} subj · Same-Course Mixed ↗`}
+                            </button>
                           )}
                         </div>
                         <div className="flex items-center gap-1.5">
@@ -3502,73 +3527,89 @@ export default function RegulationMarksPage() {
                 })}
               </div>
 
-              {/* Mixed Subject Marks Alert & Subject Breakdown */}
+              {/* Mixed Subject Marks Alert & Subject Breakdown (Same-Course Differences Only) */}
               {(() => {
                 if (!formulaTargetSubjectType || formulaTargetRegCode === 'GLOBAL_DEFAULT') return null;
                 const regObj = data?.regulations.find((r) => r.regulationCode === formulaTargetRegCode);
-                const summary = regObj?.subjectTypeMarksSummary?.[formulaTargetSubjectType.toLowerCase()];
-                if (!summary || summary.isUniform || summary.markGroups.length <= 1) return null;
+                const codeLower = formulaTargetSubjectType.toLowerCase();
+                const summary =
+                  (formulaTargetCourseId
+                    ? regObj?.subjectTypeMarksSummaryByCourse?.[formulaTargetCourseId]?.[codeLower]
+                    : undefined) || regObj?.subjectTypeMarksSummary?.[codeLower];
+                if (!summary || summary.isUniform) return null;
+
+                const diffSections =
+                  !formulaTargetCourseId && summary.sameCourseDiffCourses && summary.sameCourseDiffCourses.length > 0
+                    ? summary.sameCourseDiffCourses
+                    : [{ courseId: null, courseName: '', markGroups: summary.markGroups }];
 
                 return (
-                  <div className="p-3 rounded-xl border border-amber-300 bg-amber-50/70 space-y-2.5 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="font-black text-amber-950">
-                          Not all {summary.subjectType.toUpperCase()} subjects in {formulaTargetRegCode} have the same marks ({summary.markGroups.length} different mark patterns found)
-                        </span>
-                        <p className="text-[11px] text-amber-800">
-                          Review the subjects below or click Apply on a pattern to set its Internal &amp; External max marks.
-                        </p>
-                      </div>
+                  <div className="p-3 rounded-xl border border-amber-300 bg-amber-50/70 space-y-3 text-xs">
+                    <div>
+                      <span className="font-black text-amber-950">
+                        Same-course mark differences detected for {summary.subjectType.toUpperCase()} in {formulaTargetRegCode}
+                      </span>
+                      <p className="text-[11px] text-amber-800">
+                        Only courses where subjects within the same course have different marks are listed below.
+                      </p>
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                      {summary.markGroups.map((grp, gIdx) => (
-                        <div
-                          key={`${grp.internalMarks}-${grp.externalMarks}-${gIdx}`}
-                          className="p-2.5 rounded-lg bg-white border border-amber-200 space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-slate-900">
-                              {grp.internalMarks} Int + {grp.externalMarks} Ext = {grp.totalMarks || grp.internalMarks + grp.externalMarks} Total
-                              <span className="ml-1.5 text-[10px] font-semibold text-slate-500">
-                                ({grp.count} subject{grp.count === 1 ? '' : 's'})
-                              </span>
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setFormulaMaxInternal(String(grp.internalMarks));
-                                setFormulaMaxExternal(String(grp.externalMarks));
-                                const tot = grp.internalMarks + grp.externalMarks;
-                                setFormulaMaxTotal(String(tot));
-                                const extPct = parseFloat(formulaMinPassExternalPct) || 35;
-                                const totPct = parseFloat(formulaMinPassTotalPct) || 40;
-                                setFormulaMinPassExternal(String(Math.round((grp.externalMarks * extPct) / 100)));
-                                setFormulaMinPassTotal(String(Math.round((tot * totPct) / 100)));
-                              }}
-                              className="px-2 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-950 text-[10px] font-bold border border-amber-300 cursor-pointer"
+                    {diffSections.map((section, sIdx) => (
+                      <div key={section.courseId ?? `sec_${sIdx}`} className="space-y-2">
+                        {section.courseName && (
+                          <div className="text-[11px] font-black text-amber-950 uppercase tracking-wide">
+                            Course: {section.courseName} ({section.markGroups.length} patterns)
+                          </div>
+                        )}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                          {section.markGroups.map((grp, gIdx) => (
+                            <div
+                              key={`${grp.internalMarks}-${grp.externalMarks}-${gIdx}`}
+                              className="p-2.5 rounded-lg bg-white border border-amber-200 space-y-1.5"
                             >
-                              Apply {grp.internalMarks}/{grp.externalMarks}
-                            </button>
-                          </div>
-                          <div className="max-h-28 overflow-y-auto space-y-1 pr-1">
-                            {grp.subjects.map((sub) => (
-                              <div
-                                key={sub.id}
-                                className="flex items-center justify-between gap-2 text-[11px] text-slate-700 bg-slate-50 px-2 py-0.5 rounded border border-slate-100"
-                              >
-                                <span className="truncate">
-                                  <strong className="font-mono text-slate-900">{sub.code}</strong> — {sub.name}
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-slate-900">
+                                  {grp.internalMarks} Int + {grp.externalMarks} Ext = {grp.totalMarks || grp.internalMarks + grp.externalMarks} Total
+                                  <span className="ml-1.5 text-[10px] font-semibold text-slate-500">
+                                    ({grp.count} subject{grp.count === 1 ? '' : 's'})
+                                  </span>
                                 </span>
-                                <span className="shrink-0 font-mono text-[10px] text-slate-600">
-                                  {sub.internalMarks}+{sub.externalMarks}
-                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFormulaMaxInternal(String(grp.internalMarks));
+                                    setFormulaMaxExternal(String(grp.externalMarks));
+                                    const tot = grp.internalMarks + grp.externalMarks;
+                                    setFormulaMaxTotal(String(tot));
+                                    const extPct = parseFloat(formulaMinPassExternalPct) || 35;
+                                    const totPct = parseFloat(formulaMinPassTotalPct) || 40;
+                                    setFormulaMinPassExternal(String(Math.round((grp.externalMarks * extPct) / 100)));
+                                    setFormulaMinPassTotal(String(Math.round((tot * totPct) / 100)));
+                                  }}
+                                  className="px-2 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-950 text-[10px] font-bold border border-amber-300 cursor-pointer"
+                                >
+                                  Apply {grp.internalMarks}/{grp.externalMarks}
+                                </button>
                               </div>
-                            ))}
-                          </div>
+                              <div className="max-h-28 overflow-y-auto space-y-1 pr-1">
+                                {grp.subjects.map((sub) => (
+                                  <div
+                                    key={sub.id}
+                                    className="flex items-center justify-between gap-2 text-[11px] text-slate-700 bg-slate-50 px-2 py-0.5 rounded border border-slate-100"
+                                  >
+                                    <span className="truncate">
+                                      <strong className="font-mono text-slate-900">{sub.code}</strong> — {sub.name}
+                                    </span>
+                                    <span className="shrink-0 font-mono text-[10px] text-slate-600">
+                                      {sub.internalMarks}+{sub.externalMarks}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
                         </div>
-                      ))}
-                    </div>
+                      </div>
+                    ))}
                   </div>
                 );
               })()}
@@ -5335,6 +5376,170 @@ export default function RegulationMarksPage() {
             </div>
           </div>
         </form>
+      </Dialog>
+
+      {/* COURSE-WISE SUBJECT-TYPE BREAKDOWN MODAL */}
+      <Dialog
+        open={Boolean(courseWiseModalInfo)}
+        onClose={() => setCourseWiseModalInfo(null)}
+        title={
+          courseWiseModalInfo
+            ? `${courseWiseModalInfo.regCode} — ${courseWiseModalInfo.subjectTypeName} (Course-Wise Breakdown)`
+            : 'Course-Wise Breakdown'
+        }
+        size="4xl"
+        className="max-w-[64rem]"
+      >
+        {(() => {
+          if (!courseWiseModalInfo) return null;
+          const regObj = data?.regulations.find(
+            (r) => r.regulationCode === courseWiseModalInfo.regCode,
+          );
+          const stCode = courseWiseModalInfo.subjectTypeCode.toLowerCase();
+          const byCourse = regObj?.subjectTypeMarksSummaryByCourse || {};
+          const regCourses = regObj?.courses || [];
+
+          const courseIdsSet = new Set<string>([
+            ...regCourses.map((c) => String(c.courseId)),
+            ...Object.keys(byCourse).filter((cId) => Boolean(byCourse[cId]?.[stCode])),
+          ]);
+
+          const rows = Array.from(courseIdsSet)
+            .map((cIdStr) => {
+              const cMeta = regCourses.find((c) => String(c.courseId) === cIdStr);
+              const summary = byCourse[cIdStr]?.[stCode];
+              const customOverride = (regObj?.subjectTypeSettings || []).find(
+                (st) =>
+                  (st.subjectType || '').toLowerCase() === stCode &&
+                  String(st.courseId || '') === cIdStr &&
+                  !st.yearOfStudy,
+              );
+              return {
+                courseId: Number(cIdStr),
+                courseName: cMeta?.courseName || `Course #${cIdStr}`,
+                summary,
+                customOverride,
+              };
+            })
+            .filter((r) => r.summary || r.customOverride)
+            .sort((a, b) => a.courseName.localeCompare(b.courseName));
+
+          return (
+            <div className="space-y-4 text-xs">
+              <div className="p-3 rounded-lg bg-sky-50/70 border border-sky-200 text-sky-950">
+                Showing course-by-course marks for <strong>{courseWiseModalInfo.subjectTypeName}</strong> subjects under{' '}
+                <strong>{courseWiseModalInfo.regCode}</strong>. Click <strong>Configure</strong> on any course to customize its rules.
+              </div>
+
+              {rows.length === 0 ? (
+                <div className="p-8 text-center text-slate-500 border border-dashed border-slate-200 rounded-lg">
+                  No mapped course subjects found for {courseWiseModalInfo.subjectTypeName} in {courseWiseModalInfo.regCode}.
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-lg border border-slate-200">
+                  <table className="w-full border-collapse text-left">
+                    <thead>
+                      <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 text-[11px] uppercase">
+                        <th className="px-3 py-2 font-bold">Course</th>
+                        <th className="px-3 py-2 font-bold">Subjects</th>
+                        <th className="px-3 py-2 font-bold">Internal (CIE)</th>
+                        <th className="px-3 py-2 font-bold">External (SEE)</th>
+                        <th className="px-3 py-2 font-bold">Total</th>
+                        <th className="px-3 py-2 font-bold">Status</th>
+                        <th className="px-3 py-2 font-bold text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 bg-white">
+                      {rows.map((row) => {
+                        const intMax =
+                          row.customOverride?.maxInternalMarks ??
+                          row.summary?.defaultInternalMarks ??
+                          regObj?.maxInternalMarks ??
+                          40;
+                        const extMax =
+                          row.customOverride?.maxExternalMarks ??
+                          row.summary?.defaultExternalMarks ??
+                          regObj?.maxExternalMarks ??
+                          60;
+                        const totMax =
+                          row.customOverride?.maxTotalMarks ??
+                          (intMax + extMax);
+                        return (
+                          <tr key={row.courseId} className="hover:bg-slate-50/70">
+                            <td className="px-3 py-2.5 font-bold text-slate-900">
+                              {row.courseName}
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-700">
+                              {row.summary ? (
+                                <span>
+                                  <strong>{row.summary.subjectCount}</strong> mapped
+                                  {row.summary.externalOnlyCount ? (
+                                    <span className="text-[10px] text-slate-500 ml-1">
+                                      (+{row.summary.externalOnlyCount} ext-only)
+                                    </span>
+                                  ) : null}
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 font-mono font-bold text-indigo-900">
+                              {intMax}M
+                            </td>
+                            <td className="px-3 py-2.5 font-mono font-bold text-emerald-900">
+                              {extMax}M
+                            </td>
+                            <td className="px-3 py-2.5 font-mono font-bold text-slate-900">
+                              {totMax}M
+                            </td>
+                            <td className="px-3 py-2.5">
+                              {row.customOverride ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                  Custom Configured
+                                </span>
+                              ) : row.summary && !row.summary.isUniform ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                  Mixed ({row.summary.markGroups.length} patterns)
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-800 border border-sky-200">
+                                  Uniform
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-right">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const cidStr = String(row.courseId);
+                                  setFormulaTargetRegCode(courseWiseModalInfo.regCode);
+                                  setFormulaTargetCourseId(cidStr);
+                                  setFormulaTargetYear('');
+                                  setFormulaSelectedYears([]);
+                                  setFormulaTargetSubjectType(stCode);
+                                  loadScopeIntoFormulaBuilder(
+                                    courseWiseModalInfo.regCode,
+                                    row.courseId,
+                                    null,
+                                    stCode,
+                                  );
+                                  setCourseWiseModalInfo(null);
+                                }}
+                                className="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] cursor-pointer"
+                              >
+                                Configure
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </Dialog>
 
       {/* INDIVIDUAL REVISION HISTORY MODAL */}

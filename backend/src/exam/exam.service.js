@@ -7,6 +7,7 @@ try {
 } catch {
   Razorpay = null;
 }
+const { In } = require('typeorm');
 const { AppError } = require('../common/errors');
 const { config } = require('../config');
 const { operationLogger } = require('../common/logger');
@@ -1762,31 +1763,69 @@ class ExamService {
         return roll;
     }
     async listPublishedExamsForStudent(studentId) {
-        const student = await this.loadStudentForEnrollment(studentId);
-        const exams = await this.examRepo.find({
-            where: { status: ExamStatus.PUBLISHED },
-            order: { createdAt: 'DESC' },
-        });
+        const [student, exams] = await Promise.all([
+            this.loadStudentForEnrollment(studentId),
+            this.examRepo
+                .createQueryBuilder('e')
+                .leftJoinAndSelect('e.scopes', 'scopes')
+                .where('e.status = :status', { status: ExamStatus.PUBLISHED })
+                .andWhere("(e.examCategory IS NULL OR e.examCategory != 'INTERNAL')")
+                .orderBy('e.createdAt', 'DESC')
+                .getMany(),
+        ]);
         const inScope = exams.filter((e) =>
-            e.examCategory !== 'INTERNAL' && isExamFeeConnected(e) && this.studentMatchesExam(e, student),
+            isExamFeeConnected(e) && this.studentMatchesExam(e, student),
         );
+        if (inScope.length === 0) {
+            return [];
+        }
+
+        const inScopeIds = inScope.map((e) => e.id);
         const roll = this.resolveRoll(student);
-        await this.syncTransactionsWithFeeManagement({ studentRollNumber: roll }).catch(() => undefined);
-        const appsByExam = new Map();
-        if (inScope.length > 0) {
-            const allApps = await this.applicationRepo
+
+        const [subjectRows, initialApps, dueClearance] = await Promise.all([
+            this.examSubjectRepo.find({
+                where: { examId: In(inScopeIds) },
+                select: ['id', 'examId', 'subjectId', 'branch', 'section'],
+            }),
+            this.applicationRepo
                 .createQueryBuilder('a')
                 .leftJoinAndSelect('a.feeRecord', 'fee')
-                .where('a.examId IN (:...ids)', { ids: inScope.map((e) => e.id) })
+                .where('a.examId IN (:...ids)', { ids: inScopeIds })
                 .andWhere('LOWER(a.studentRollNumber) = LOWER(:roll)', { roll })
-                .getMany();
-            for (const app of allApps) {
-                const list = appsByExam.get(app.examId) ?? [];
-                list.push(app);
-                appsByExam.set(app.examId, list);
+                .getMany(),
+            this.getDueClearanceForStudent(student),
+        ]);
+
+        const subjectsByExamId = new Map();
+        for (const es of subjectRows) {
+            if (!subjectsByExamId.has(es.examId)) subjectsByExamId.set(es.examId, []);
+            subjectsByExamId.get(es.examId).push(es);
+        }
+        for (const exam of inScope) {
+            exam.examSubjects = subjectsByExamId.get(exam.id) ?? [];
+        }
+
+        let allApps = initialApps;
+        // Only sync with Fee Management if the student actually has a paid application to verify
+        if (allApps.some((a) => a.feeRecord?.status === FeeStatus.PAID)) {
+            const syncRes = await this.syncTransactionsWithFeeManagement({ studentRollNumber: roll }).catch(() => null);
+            if (syncRes?.rolledBackCount > 0) {
+                allApps = await this.applicationRepo
+                    .createQueryBuilder('a')
+                    .leftJoinAndSelect('a.feeRecord', 'fee')
+                    .where('a.examId IN (:...ids)', { ids: inScopeIds })
+                    .andWhere('LOWER(a.studentRollNumber) = LOWER(:roll)', { roll })
+                    .getMany();
             }
         }
-        const dueClearance = await this.getDueClearanceForStudent(student);
+
+        const appsByExam = new Map();
+        for (const app of allApps) {
+            const list = appsByExam.get(app.examId) ?? [];
+            list.push(app);
+            appsByExam.set(app.examId, list);
+        }
         return inScope.map((exam) => {
             const apps = appsByExam.get(exam.id) ?? [];
             const allowedTypes = this.eligibleTypesForStudent(exam, student);

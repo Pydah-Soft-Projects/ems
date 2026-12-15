@@ -272,12 +272,34 @@ class RegulationInternalSettingsService {
       order: { regulationCode: 'ASC', courseId: 'ASC', yearOfStudy: 'ASC', id: 'ASC' },
     });
 
-    // Load subject types and marks distribution per regulation from subjects table
+    // Load subject types and marks distribution per regulation from subjects table + subject_mapping_entries
     const subjectTypesByRegId = new Map();
     const subjectMarksByRegAndType = new Map();
+    const subjectCoursesMap = new Map(); // `${regId}::${subjectId}` -> [{ courseId, courseName }]
+    try {
+      const mappingCourseRows = await this.repo.manager.query(
+        `SELECT DISTINCT regulationId, subjectId, courseId, courseName
+         FROM subject_mapping_entries
+         WHERE regulationId IS NOT NULL AND subjectId IS NOT NULL AND courseId IS NOT NULL`,
+      );
+      for (const mr of mappingCourseRows || []) {
+        const key = `${Number(mr.regulationId)}::${Number(mr.subjectId)}`;
+        if (!subjectCoursesMap.has(key)) subjectCoursesMap.set(key, []);
+        const list = subjectCoursesMap.get(key);
+        if (!list.some((x) => x.courseId === Number(mr.courseId))) {
+          list.push({
+            courseId: Number(mr.courseId),
+            courseName: mr.courseName ? String(mr.courseName) : `Course #${mr.courseId}`,
+          });
+        }
+      }
+    } catch {
+      // subject_mapping_entries optional fallback
+    }
+
     try {
       const subjectRows = await this.repo.manager.query(
-        `SELECT id, regulationId, courseId, yearOfStudy, code, name,
+        `SELECT id, regulationId, courseId, courseName, yearOfStudy, code, name,
                 LOWER(TRIM(type)) AS subjectType,
                 internalMarks, externalMarks, totalMarks
          FROM subjects
@@ -295,11 +317,22 @@ class RegulationInternalSettingsService {
         if (!subjectMarksByRegAndType.has(rId)) subjectMarksByRegAndType.set(rId, new Map());
         const typeMap = subjectMarksByRegAndType.get(rId);
         if (!typeMap.has(st)) typeMap.set(st, []);
+
+        const mappedCourses = subjectCoursesMap.get(`${rId}::${Number(r.id)}`) || [];
+        const resolvedCourseId = r.courseId
+          ? Number(r.courseId)
+          : (mappedCourses[0]?.courseId ?? null);
+        const resolvedCourseName = r.courseName
+          ? String(r.courseName)
+          : (mappedCourses[0]?.courseName ?? null);
+
         typeMap.get(st).push({
           id: Number(r.id),
           code: String(r.code || ''),
           name: String(r.name || ''),
-          courseId: r.courseId ? Number(r.courseId) : null,
+          courseId: resolvedCourseId,
+          courseName: resolvedCourseName,
+          mappedCourses,
           yearOfStudy: r.yearOfStudy ? Number(r.yearOfStudy) : null,
           internalMarks: Number(r.internalMarks ?? 0),
           externalMarks: Number(r.externalMarks ?? 0),
@@ -594,15 +627,9 @@ class RegulationInternalSettingsService {
         if (st.subjectType) regSubjectTypesSet.add(st.subjectType.toLowerCase());
       }
 
-      const regTypeMap = subjectMarksByRegAndType.get(reg.id) || new Map();
-      const subjectTypeMarksSummary = {};
-      for (const [stCode, subs] of regTypeMap.entries()) {
-        // Exclude external-only subjects (internalMarks <= 0) from internal setup marks grouping
-        const internalSubs = subs.filter((sub) => Number(sub.internalMarks ?? 0) > 0);
-        const externalOnlyCount = subs.length - internalSubs.length;
-
+      const buildMarkGroups = (subList) => {
         const groupsMap = new Map();
-        for (const sub of internalSubs) {
+        for (const sub of subList) {
           const key = `${sub.internalMarks}::${sub.externalMarks}::${sub.totalMarks}`;
           if (!groupsMap.has(key)) {
             groupsMap.set(key, {
@@ -617,13 +644,99 @@ class RegulationInternalSettingsService {
           grp.count += 1;
           grp.subjects.push(sub);
         }
-        const markGroups = Array.from(groupsMap.values()).sort((a, b) => b.count - a.count);
+        return Array.from(groupsMap.values()).sort((a, b) => b.count - a.count);
+      };
+
+      const regTypeMap = subjectMarksByRegAndType.get(reg.id) || new Map();
+      const subjectTypeMarksSummary = {};
+      const subjectTypeMarksSummaryByCourse = {};
+
+      for (const [stCode, subs] of regTypeMap.entries()) {
+        // Exclude external-only subjects (internalMarks <= 0) from internal setup marks grouping
+        const internalSubs = subs.filter((sub) => Number(sub.internalMarks ?? 0) > 0);
+        const externalOnlyCount = subs.length - internalSubs.length;
+
+        // Group subjects by course to check same-course uniformity
+        const subsByCourse = new Map();
+        for (const sub of internalSubs) {
+          const cList =
+            Array.isArray(sub.mappedCourses) && sub.mappedCourses.length > 0
+              ? sub.mappedCourses
+              : [{ courseId: sub.courseId ?? null, courseName: sub.courseName || (sub.courseId ? `Course #${sub.courseId}` : 'Unmapped Subjects (No Course Assigned)') }];
+          for (const cInfo of cList) {
+            const cKey = cInfo.courseId != null ? String(cInfo.courseId) : 'unassigned';
+            if (!subsByCourse.has(cKey)) {
+              subsByCourse.set(cKey, {
+                courseId: cInfo.courseId,
+                courseName: cInfo.courseName,
+                allSubs: [],
+                internalSubs: [],
+              });
+            }
+            subsByCourse.get(cKey).internalSubs.push(sub);
+          }
+        }
+        for (const sub of subs) {
+          if (Number(sub.internalMarks ?? 0) > 0) continue;
+          const cList =
+            Array.isArray(sub.mappedCourses) && sub.mappedCourses.length > 0
+              ? sub.mappedCourses
+              : [{ courseId: sub.courseId ?? null, courseName: sub.courseName || 'Unmapped Subjects (No Course Assigned)' }];
+          for (const cInfo of cList) {
+            const cKey = cInfo.courseId != null ? String(cInfo.courseId) : 'unassigned';
+            if (!subsByCourse.has(cKey)) {
+              subsByCourse.set(cKey, {
+                courseId: cInfo.courseId,
+                courseName: cInfo.courseName,
+                allSubs: [],
+                internalSubs: [],
+              });
+            }
+            subsByCourse.get(cKey).allSubs.push(sub);
+          }
+        }
+
+        const sameCourseDiffCourses = [];
+        for (const [cKey, cBucket] of subsByCourse.entries()) {
+          // Skip unmapped subjects (no course assigned) in regulation setup validation
+          if (cKey === 'unassigned') continue;
+
+          const cMarkGroups = buildMarkGroups(cBucket.internalSubs);
+          const cPrimary = cMarkGroups[0] || { internalMarks: 40, externalMarks: 60, totalMarks: 100 };
+          const cIsUniform = cMarkGroups.length <= 1;
+          if (!cIsUniform) {
+            sameCourseDiffCourses.push({
+              courseId: cBucket.courseId,
+              courseName: cBucket.courseName,
+              markGroups: cMarkGroups,
+            });
+          }
+          if (!subjectTypeMarksSummaryByCourse[cKey]) subjectTypeMarksSummaryByCourse[cKey] = {};
+          subjectTypeMarksSummaryByCourse[cKey][stCode] = {
+            subjectType: stCode,
+            subjectCount: cBucket.internalSubs.length,
+            externalOnlyCount: cBucket.allSubs.length,
+            isUniform: cIsUniform,
+            differsByCourse: false,
+            defaultInternalMarks: cPrimary.internalMarks,
+            defaultExternalMarks: cPrimary.externalMarks,
+            defaultTotalMarks: cPrimary.totalMarks,
+            markGroups: cMarkGroups,
+          };
+        }
+
+        const markGroups = buildMarkGroups(internalSubs);
         const primary = markGroups[0] || { internalMarks: 40, externalMarks: 60, totalMarks: 100 };
+        const hasSameCourseDiff = sameCourseDiffCourses.length > 0;
+        const differsByCourse = !hasSameCourseDiff && markGroups.length > 1;
+
         subjectTypeMarksSummary[stCode] = {
           subjectType: stCode,
           subjectCount: internalSubs.length,
           externalOnlyCount,
-          isUniform: markGroups.length <= 1,
+          isUniform: !hasSameCourseDiff,
+          differsByCourse,
+          sameCourseDiffCourses,
           defaultInternalMarks: primary.internalMarks,
           defaultExternalMarks: primary.externalMarks,
           defaultTotalMarks: primary.totalMarks,
@@ -637,6 +750,7 @@ class RegulationInternalSettingsService {
         subjectTypeSettings,
         availableSubjectTypes: Array.from(regSubjectTypesSet),
         subjectTypeMarksSummary,
+        subjectTypeMarksSummaryByCourse,
       };
     });
 

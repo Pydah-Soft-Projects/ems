@@ -165,11 +165,19 @@ export interface SubjectTypeMarksGroup {
   subjects: SubjectMarkGroupItem[];
 }
 
+export interface SameCourseDiffEntry {
+  courseId: number | null;
+  courseName: string;
+  markGroups: SubjectTypeMarksGroup[];
+}
+
 export interface SubjectTypeMarksSummary {
   subjectType: string;
   subjectCount: number;
   externalOnlyCount?: number;
   isUniform: boolean;
+  differsByCourse?: boolean;
+  sameCourseDiffCourses?: SameCourseDiffEntry[];
   defaultInternalMarks: number;
   defaultExternalMarks: number;
   defaultTotalMarks: number;
@@ -233,6 +241,7 @@ export interface RegulationInternalSetting {
   subjectTypeSettings?: RegulationInternalSetting[];
   availableSubjectTypes?: string[];
   subjectTypeMarksSummary?: Record<string, SubjectTypeMarksSummary>;
+  subjectTypeMarksSummaryByCourse?: Record<string, Record<string, SubjectTypeMarksSummary>>;
 }
 
 export type RegulationMarksSetting = RegulationInternalSetting;

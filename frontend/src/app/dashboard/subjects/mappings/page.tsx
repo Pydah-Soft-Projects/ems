@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { Regulation } from '@/types/regulation';
-import { SubjectMappingEntry } from '@/types/subject';
+import Link from 'next/link';
+import { Subject, SubjectMappingEntry } from '@/types/subject';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, CardBody, CardHeader } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -19,6 +20,8 @@ export default function SubjectMappingsPage() {
   const toast = useToast();
   const [regulations, setRegulations] = useState<Regulation[]>([]);
   const [mappings, setMappings] = useState<SubjectMappingEntry[]>([]);
+  const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [showAuditDetails, setShowAuditDetails] = useState(false);
   const [filterRegulationId, setFilterRegulationId] = useState('');
   const [filterCourseName, setFilterCourseName] = useState('');
   const [filterBranchName, setFilterBranchName] = useState('');
@@ -46,11 +49,16 @@ export default function SubjectMappingsPage() {
   const loadMappings = useCallback(async () => {
     setLoading(true);
     try {
-      setMappings(
-        await api.getSubjectMappings(
+      const [mappingRows, subjectRows] = await Promise.all([
+        api.getSubjectMappings(
           regulationFilter ? { regulationId: regulationFilter } : {},
         ),
-      );
+        api
+          .getSubjects(regulationFilter)
+          .catch(() => [] as Subject[]),
+      ]);
+      setMappings(mappingRows);
+      setSubjects(Array.isArray(subjectRows) ? subjectRows : []);
     } catch {
       setActionError('Failed to load subject mappings.');
     } finally {
@@ -107,6 +115,97 @@ export default function SubjectMappingsPage() {
     );
     return [...new Set(scoped.map((m) => m.semester))].sort((a, b) => a - b);
   }, [mappings, filterCourseName, filterBranchName, filterYear]);
+
+  const subjectAudit = useMemo(() => {
+    const mappedIds = new Set(mappings.map((m) => m.subjectId));
+    const unmappedSubjects = subjects.filter((s) => !mappedIds.has(s.id));
+
+    // Check same-course, same-subject-type mark mismatches among mapped subjects
+    const byCourseAndType = new Map<
+      string,
+      {
+        courseName: string;
+        subjectType: string;
+        subjectsByKey: Map<string, { id: number; code: string; name: string; internalMarks: number; externalMarks: number; totalMarks: number }>;
+      }
+    >();
+
+    for (const m of mappings) {
+      if (filterCourseName && m.courseName !== filterCourseName) continue;
+      const sub = m.subject;
+      if (!sub) continue;
+      const st = (sub.type || 'theory').trim().toLowerCase();
+      const cName = m.courseName || 'Unknown Course';
+      const bucketKey = `${cName}::${st}`;
+      if (!byCourseAndType.has(bucketKey)) {
+        byCourseAndType.set(bucketKey, {
+          courseName: cName,
+          subjectType: st,
+          subjectsByKey: new Map(),
+        });
+      }
+      const bucket = byCourseAndType.get(bucketKey)!;
+      if (!bucket.subjectsByKey.has(String(sub.id))) {
+        bucket.subjectsByKey.set(String(sub.id), {
+          id: sub.id,
+          code: sub.code,
+          name: sub.name,
+          internalMarks: Number(sub.internalMarks ?? 0),
+          externalMarks: Number(sub.externalMarks ?? 0),
+          totalMarks: Number(sub.totalMarks ?? 0),
+        });
+      }
+    }
+
+    const typeMismatches: Array<{
+      courseName: string;
+      subjectType: string;
+      groups: Array<{
+        internalMarks: number;
+        externalMarks: number;
+        totalMarks: number;
+        subjects: Array<{ id: number; code: string; name: string; internalMarks: number; externalMarks: number; totalMarks: number }>;
+      }>;
+    }> = [];
+
+    for (const bucket of byCourseAndType.values()) {
+      const subs = [...bucket.subjectsByKey.values()].filter((s) => s.internalMarks > 0);
+      if (subs.length <= 1) continue;
+      const patternMap = new Map<
+        string,
+        {
+          internalMarks: number;
+          externalMarks: number;
+          totalMarks: number;
+          subjects: typeof subs;
+        }
+      >();
+      for (const s of subs) {
+        const pKey = `${s.internalMarks}::${s.externalMarks}::${s.totalMarks}`;
+        if (!patternMap.has(pKey)) {
+          patternMap.set(pKey, {
+            internalMarks: s.internalMarks,
+            externalMarks: s.externalMarks,
+            totalMarks: s.totalMarks,
+            subjects: [],
+          });
+        }
+        patternMap.get(pKey)!.subjects.push(s);
+      }
+      if (patternMap.size > 1) {
+        const groups = [...patternMap.values()].sort(
+          (a, b) => b.subjects.length - a.subjects.length,
+        );
+        typeMismatches.push({
+          courseName: bucket.courseName,
+          subjectType: bucket.subjectType,
+          groups,
+        });
+      }
+    }
+
+    return { unmappedSubjects, typeMismatches };
+  }, [subjects, mappings, filterCourseName]);
 
   const filteredMappings = useMemo(
     () =>
@@ -291,6 +390,131 @@ export default function SubjectMappingsPage() {
 
       {actionError && !deleteOpen ? (
         <Alert tone="danger">{actionError}</Alert>
+      ) : null}
+
+      {!loading &&
+      (subjectAudit.unmappedSubjects.length > 0 ||
+        subjectAudit.typeMismatches.length > 0) ? (
+        <div className="rounded-[var(--radius)] border border-amber-300 bg-amber-50/70 p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="font-bold text-amber-950 text-sm">
+                Subject Mapping &amp; Type Marks Audit
+              </div>
+              <div className="text-amber-900">
+                {subjectAudit.unmappedSubjects.length > 0 ? (
+                  <span>
+                    <strong>{subjectAudit.unmappedSubjects.length}</strong> unmapped subject
+                    {subjectAudit.unmappedSubjects.length === 1 ? '' : 's'} (not assigned to any course)
+                  </span>
+                ) : null}
+                {subjectAudit.unmappedSubjects.length > 0 &&
+                subjectAudit.typeMismatches.length > 0
+                  ? ' · '
+                  : null}
+                {subjectAudit.typeMismatches.length > 0 ? (
+                  <span>
+                    <strong>{subjectAudit.typeMismatches.length}</strong> course/subject-type mark mismatch
+                    {subjectAudit.typeMismatches.length === 1 ? '' : 'es'}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAuditDetails((prev) => !prev)}
+              className="px-3 py-1.5 rounded-md border border-amber-300 bg-white hover:bg-amber-100 text-amber-950 font-semibold cursor-pointer"
+            >
+              {showAuditDetails ? 'Hide Details' : 'View Mismatches & Unmapped'}
+            </button>
+          </div>
+
+          {showAuditDetails && (
+            <div className="space-y-3 pt-2 border-t border-amber-200">
+              {subjectAudit.typeMismatches.length > 0 && (
+                <div className="space-y-2">
+                  <div className="font-bold text-amber-950 uppercase tracking-wide text-[11px]">
+                    Same-Course Subject-Type Mark Mismatches
+                  </div>
+                  {subjectAudit.typeMismatches.map((mm) => (
+                    <div
+                      key={`${mm.courseName}_${mm.subjectType}`}
+                      className="rounded-lg border border-amber-200 bg-white p-3 space-y-2"
+                    >
+                      <div className="font-bold text-slate-900">
+                        {mm.courseName} · {mm.subjectType.toUpperCase()} ({mm.groups.length} patterns)
+                      </div>
+                      <div className="grid gap-2 md:grid-cols-2">
+                        {mm.groups.map((grp, gIdx) => (
+                          <div
+                            key={`${grp.internalMarks}_${grp.externalMarks}_${gIdx}`}
+                            className="rounded border border-slate-200 bg-slate-50 p-2 space-y-1"
+                          >
+                            <div className="font-semibold text-slate-800">
+                              {grp.internalMarks} Int + {grp.externalMarks} Ext = {grp.totalMarks || grp.internalMarks + grp.externalMarks} Total ({grp.subjects.length} subj)
+                            </div>
+                            <div className="max-h-28 overflow-y-auto space-y-1">
+                              {grp.subjects.map((sub) => (
+                                <div
+                                  key={sub.id}
+                                  className="flex items-center justify-between gap-2 bg-white px-2 py-0.5 rounded border border-slate-100"
+                                >
+                                  <span className="truncate text-slate-700">
+                                    <strong className="font-mono text-slate-900">{sub.code}</strong> — {sub.name}
+                                  </span>
+                                  <Link
+                                    href={`/dashboard/subjects/${sub.id}/edit`}
+                                    className="shrink-0 text-[10px] font-semibold text-[var(--primary)] hover:underline"
+                                  >
+                                    Edit
+                                  </Link>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {subjectAudit.unmappedSubjects.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-amber-950 uppercase tracking-wide text-[11px]">
+                      Unmapped Subjects ({subjectAudit.unmappedSubjects.length})
+                    </span>
+                    <Link
+                      href="/dashboard/subjects/mappings/new"
+                      className="text-[11px] font-semibold text-[var(--primary)] hover:underline"
+                    >
+                      + Map Subjects
+                    </Link>
+                  </div>
+                  <div className="max-h-36 overflow-y-auto grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+                    {subjectAudit.unmappedSubjects.map((sub) => (
+                      <div
+                        key={sub.id}
+                        className="flex items-center justify-between gap-2 rounded border border-amber-200 bg-white px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 truncate">
+                            {sub.code} <span className="font-normal text-slate-500">({sub.type})</span>
+                          </div>
+                          <div className="text-[10px] text-slate-600 truncate">{sub.name}</div>
+                        </div>
+                        <span className="shrink-0 font-mono text-[10px] text-slate-600">
+                          {sub.internalMarks}+{sub.externalMarks}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       ) : null}
 
       <Card>

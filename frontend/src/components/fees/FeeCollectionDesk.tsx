@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ApiError, api } from '@/lib/api';
@@ -81,10 +81,12 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
     useState<ExamFeeRecord | null>(null);
   const [canaraRecord, setCanaraRecord] = useState<ExamFeeRecord | null>(null);
   const [eligibleExams, setEligibleExams] = useState<StudentExamListItem[]>([]);
+  const [loadingEligible, setLoadingEligible] = useState(false);
   const [eligibleError, setEligibleError] = useState('');
   const [applyExam, setApplyExam] = useState<StudentExamListItem | null>(null);
   const [feeTab, setFeeTab] = useState<'examinations' | 'revaluations'>('examinations');
   const [revaluationDetails, setRevaluationDetails] = useState<RevaluationStudentDetail[]>([]);
+  const [loadingRevaluations, setLoadingRevaluations] = useState(false);
   const [revaluationSelection, setRevaluationSelection] = useState<Record<number, number[]>>({});
   const [applyingRevaluation, setApplyingRevaluation] = useState<number | null>(null);
   const [revaluationPopup, setRevaluationPopup] = useState<RevaluationStudentDetail | null>(null);
@@ -173,6 +175,7 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
   };
 
   const loadEligibleExams = async (studentId: number) => {
+    setLoadingEligible(true);
     setEligibleError('');
     try {
       setEligibleExams(await api.getStudentExamsForStaff(studentId));
@@ -183,13 +186,33 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
           ? err.message
           : 'Could not load eligible examinations.',
       );
+    } finally {
+      setLoadingEligible(false);
     }
   };
 
-  const loadRevaluations = async (identifier: string) => {
+  const loadSeqRef = useRef(0);
+
+  const loadRevaluations = async (identifier: string, studentInfo?: SdmsStudent | null) => {
+    setLoadingRevaluations(true);
     try {
       const notifications = await api.getRevaluationNotifications();
-      const published = notifications.filter((notification) => notification.status === 'published');
+      const studentCourse = String(studentInfo?.course ?? '').trim().toLowerCase();
+      const studentCollege = String(studentInfo?.college ?? '').trim().toLowerCase();
+
+      const published = notifications.filter((notification) => {
+        if (notification.status !== 'published') return false;
+        const scopes = notification.selectedScopes ?? [];
+        if (scopes.length === 0) return true;
+        if (!studentCourse) return true;
+        return scopes.some(
+          (scope) =>
+            String(scope.courseName ?? '').trim().toLowerCase() === studentCourse &&
+            (!studentCollege ||
+              String(scope.collegeName ?? '').trim().toLowerCase() === studentCollege),
+        );
+      });
+
       const details = (await Promise.all(published.map(async (notification) => {
         try {
           return await api.getRevaluationStudent(notification.id, identifier);
@@ -200,6 +223,8 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
       setRevaluationDetails(details);
     } catch {
       setRevaluationDetails([]);
+    } finally {
+      setLoadingRevaluations(false);
     }
   };
 
@@ -214,7 +239,7 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
         setSyncMessage('Synced with Fee Management: All transactions up to date.');
       }
       await load();
-      await loadRevaluations(rollNumber);
+      await loadRevaluations(rollNumber, sdms);
       if (sdms?.id) await loadEligibleExams(sdms.id);
     } catch (err) {
       setSyncMessage(err instanceof Error ? err.message : 'Failed to sync with Fee Management database.');
@@ -234,7 +259,7 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
         selectedSubjectIds: selected,
       });
       await load();
-      await loadRevaluations(rollNumber);
+      await loadRevaluations(rollNumber, sdms);
       setRevaluationPopup(null);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to apply revaluation.');
@@ -251,10 +276,11 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
     : null;
 
   const load = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError('');
     try {
-      const [lookup, methods] = await Promise.all([
+      const [lookup, methods, sdmsRes, heads, initialPayments] = await Promise.all([
         api.lookupFeeCollection(rollNumber),
         api.getPaymentMethodsStatus().catch(() => ({
           razorpay: { enabled: false, configured: false, ready: false },
@@ -276,7 +302,12 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
             missing: [] as string[],
           },
         })),
+        api.getSdmsStudents({ search: rollNumber, limit: 10 }).catch(() => ({ items: [] as SdmsStudent[] })),
+        api.getFeeHeads({ isActive: true }).catch(() => [] as FeeHead[]),
+        api.getPayments(undefined, rollNumber).catch(() => [] as Payment[]),
       ]);
+      if (loadSeqRef.current !== seq) return;
+
       setRazorpayReady(methods.razorpay.ready);
       setSelfOnlineReady(methods.selfOnline.ready);
       setCanaraReady(methods.canara.ready);
@@ -298,84 +329,71 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
         preselected != null ? new Set([preselected]) : new Set(),
       );
 
-      try {
-        const pay = await api.getPayments(undefined, lookup.rollNumber);
-        setPayments(pay);
-      } catch {
-        setPayments([]);
+      // If canonical rollNumber differs from URL param, fetch payments for canonical rollNumber in background
+      if (lookup.rollNumber && lookup.rollNumber.toLowerCase() !== rollNumber.toLowerCase()) {
+        void api.getPayments(undefined, lookup.rollNumber).then(setPayments).catch(() => setPayments([]));
+      } else {
+        setPayments(initialPayments);
       }
 
-      let fetchedSdms: SdmsStudent | null = null;
-      try {
-        // search matches name, PIN, and admission number (2026 batch has no PIN yet)
-        const res = await api.getSdmsStudents({
-          search: rollNumber,
-          limit: 10,
-        });
-        const exact =
-          res.items.find(
-            (s) =>
-              s.pinNo?.toLowerCase() === rollNumber.toLowerCase() ||
-              s.admissionNumber?.toLowerCase() === rollNumber.toLowerCase(),
-          ) ?? res.items[0] ?? null;
-        fetchedSdms = exact;
-        setSdms(exact);
-        if (exact?.studentName) setStudentName(exact.studentName);
-        if (exact) {
-          await loadEligibleExams(exact.id);
-          await loadRevaluations(rollNumber);
-        } else {
-          setEligibleExams([]);
-          setRevaluationDetails([]);
-        }
-      } catch {
-        setSdms(null);
-        setEligibleExams([]);
-        setRevaluationDetails([]);
-      }
+      const exact =
+        sdmsRes.items.find(
+          (s) =>
+            s.pinNo?.toLowerCase() === rollNumber.toLowerCase() ||
+            s.admissionNumber?.toLowerCase() === rollNumber.toLowerCase(),
+        ) ?? sdmsRes.items[0] ?? null;
+      setSdms(exact);
+      if (exact?.studentName) setStudentName(exact.studentName);
+      setFeeHeadsList(heads);
 
-      try {
-        const heads = await api.getFeeHeads({ isActive: true });
-        setFeeHeadsList(heads);
-        const regCode = fetchedSdms?.batch || lookup.records[0]?.exam?.batch || rollNumber;
-        const resolvedList: OptionalResolvedFeeHead[] = await Promise.all(
-          heads.map(async (head) => {
-            try {
-              const res = await api.resolveFeeHead(head.id, regCode);
-              return { head, resolved: res };
-            } catch {
-              return {
-                head,
-                resolved: {
-                  feeHeadId: head.id,
-                  code: head.code,
-                  name: head.name,
-                  type: head.type,
-                  appliedRegulation: null,
-                  amount: head.defaultAmount || 0,
-                },
-              };
-            }
-          }),
-        );
-        setOptionalFeeHeads(resolvedList);
-      } catch {
-        setFeeHeadsList([]);
-        setOptionalFeeHeads([]);
-      }
+      // Unblock the main UI immediately; load eligible exams, revaluations & optional fee heads in parallel
+      setLoading(false);
+
+      const regCode = exact?.batch || lookup.records[0]?.exam?.batch || rollNumber;
+      void Promise.all([
+        exact ? loadEligibleExams(exact.id) : Promise.resolve(setEligibleExams([])),
+        exact ? loadRevaluations(rollNumber, exact) : Promise.resolve(setRevaluationDetails([])),
+        heads.length > 0
+          ? Promise.all(
+              heads.map(async (head) => {
+                try {
+                  const res = await api.resolveFeeHead(head.id, regCode);
+                  return { head, resolved: res };
+                } catch {
+                  return {
+                    head,
+                    resolved: {
+                      feeHeadId: head.id,
+                      code: head.code,
+                      name: head.name,
+                      type: head.type,
+                      appliedRegulation: null,
+                      amount: head.defaultAmount || 0,
+                    },
+                  };
+                }
+              }),
+            ).then(setOptionalFeeHeads)
+          : Promise.resolve(setOptionalFeeHeads([])),
+      ]);
     } catch (err) {
       setError(
         err instanceof ApiError
           ? err.message
           : 'Failed to load student fee details.',
       );
-    } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    void load();
+    const timer = setTimeout(() => {
+      void load();
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      loadSeqRef.current += 1;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rollNumber]);
 
@@ -896,7 +914,11 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
                 <div><h3 className="font-semibold text-slate-900">Eligible examinations</h3><p className="text-xs text-[var(--muted)]">Published exams in this student&apos;s academic scope.</p></div>
               </div>
-              {eligibleError ? (
+              {loadingEligible ? (
+                <p className="px-5 py-4 text-sm text-[var(--muted)]">
+                  Loading eligible examinations…
+                </p>
+              ) : eligibleError ? (
                 <p className="px-5 py-4 text-sm text-[var(--danger)]">
                   {eligibleError}
                 </p>
@@ -986,7 +1008,11 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
               )}
               </> : <div className="p-5">
                 <h3 className="font-semibold text-slate-900">Eligible revaluations</h3>
-                {revaluationDetails.length === 0 ? (
+                {loadingRevaluations ? (
+                  <p className="py-5 text-sm text-[var(--muted)]">
+                    Loading eligible revaluations…
+                  </p>
+                ) : revaluationDetails.length === 0 ? (
                   <p className="py-5 text-sm text-[var(--muted)]">
                     No published revaluations match this student.
                   </p>

@@ -1,5 +1,6 @@
 'use strict';
 
+const { In } = require('typeorm');
 const { AppError } = require('../common/errors');
 const { RegulationStatus } = require('../regulations/schemas/regulation-status.enum');
 
@@ -218,13 +219,49 @@ class RevaluationService {
       String(scope.batch).trim().toLowerCase() === String(student.batch ?? '').trim().toLowerCase() &&
       !(notification.excludedBatches ?? []).map((batch) => String(batch).toLowerCase()).includes(String(student.batch ?? '').toLowerCase()),
     );
-    if (!scopeMatches) throw AppError.badRequest('This student is outside the notification batch scope');
-    const subjects = await this.subjectsForScopes(notification.regulationId, notification.selectedScopes ?? [], notification.selectedYearSemesters ?? []);
-    const allowed = new Set((notification.subjectIds ?? []).map(Number));
+
+    let inSameRegulationAndCourse = scopeMatches;
+    if (!inSameRegulationAndCourse && notification.regulationId) {
+      const studentCollege = String(student.college ?? '').trim().toLowerCase();
+      const studentCourse = String(student.course ?? '').trim().toLowerCase();
+      const studentBatch = String(student.batch ?? '').trim().toLowerCase();
+
+      const notificationHasCourse = (notification.selectedScopes ?? []).some(
+        (scope) => String(scope.courseName ?? '').trim().toLowerCase() === studentCourse,
+      );
+
+      if (notificationHasCourse) {
+        const reg = await this.regulationRepo.findOne({
+          where: { id: notification.regulationId },
+          relations: ['scopes'],
+        });
+        inSameRegulationAndCourse = (reg?.scopes ?? []).some(
+          (scope) =>
+            String(scope.collegeName).trim().toLowerCase() === studentCollege &&
+            String(scope.courseName).trim().toLowerCase() === studentCourse &&
+            String(scope.batch).trim().toLowerCase() === studentBatch,
+        );
+      }
+    }
+
+    if (!scopeMatches && !inSameRegulationAndCourse) {
+      throw AppError.badRequest('This student is outside the notification regulation and course scope');
+    }
+
+    const allowedIds = [...new Set((notification.subjectIds ?? []).map(Number).filter(Number.isInteger))];
+    const allowed = new Set(allowedIds);
+    let subjects = await this.subjectsForScopes(notification.regulationId, notification.selectedScopes ?? [], notification.selectedYearSemesters ?? []);
+    subjects = subjects.filter((subject) => allowed.has(subject.id));
+    if (subjects.length === 0 && allowedIds.length > 0) {
+      subjects = await this.subjectRepo.find({
+        where: { id: In(allowedIds), status: 'active' },
+        order: { code: 'ASC' },
+      });
+    }
     return {
       notification: await this.serialize(notification),
       student: { id: student.id, name: student.studentName, pinNo: student.pinNo, admissionNumber: student.admissionNumber, batch: student.batch, college: student.college, course: student.course, branch: student.branch },
-      subjects: subjects.filter((subject) => allowed.has(subject.id)),
+      subjects,
     };
   }
 
