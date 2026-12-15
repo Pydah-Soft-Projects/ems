@@ -11,6 +11,9 @@ import { Badge } from '@/components/ui/Badge';
 import { Dialog } from '@/components/ui/Dialog';
 import { useToast } from '@/components/ui/Toast';
 import { api, ApiError } from '@/lib/api';
+import { getStoredUser } from '@/lib/auth';
+import { can } from '@/lib/permissions';
+import { AccessDenied } from '@/components/auth/AccessDenied';
 import type {
   CalculationMethod,
   RoundingRule,
@@ -325,6 +328,12 @@ export function validateFormulaExpression(
 
 export default function RegulationMarksPage() {
   const toast = useToast();
+  const user = getStoredUser();
+  const canRead = can(user, [
+    'regulations:internals:read',
+    'regulations:internals:write',
+  ]);
+  const canWrite = can(user, 'regulations:internals:write');
   const [activeMainTab, setActiveMainTab] = useState<'schemes' | 'formula-builder' | 'history'>('schemes');
   const [schemeViewFilter, setSchemeViewFilter] = useState<'ALL' | 'INTERNAL' | 'EXTERNAL' | 'COMBO'>('ALL');
 
@@ -489,6 +498,7 @@ export default function RegulationMarksPage() {
 
   // Load Settings & Subject Types
   const loadSettings = useCallback(async () => {
+    if (!canRead) return;
     try {
       setLoading(true);
       setError(null);
@@ -1186,6 +1196,10 @@ export default function RegulationMarksPage() {
   // Save full marks scheme
   const handleSaveScheme = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canWrite) {
+      toast.push('You have read-only access to Regulation Marks Setup.', 'warning');
+      return;
+    }
     if (!editingItem) return;
 
     const maxInt = parseFloat(formMaxInternal);
@@ -2078,6 +2092,10 @@ export default function RegulationMarksPage() {
 
   // Save from Formula Builder Playground (Supports Multi-Years & External SEE setup)
   const handleSaveFormulaFromPlayground = async () => {
+    if (!canWrite) {
+      toast.push('You have read-only access to Regulation Marks Setup.', 'warning');
+      return;
+    }
     if (!data) return;
     const targetReg = formulaTargetRegCode === 'GLOBAL_DEFAULT'
       ? data.globalDefault
@@ -2215,6 +2233,15 @@ export default function RegulationMarksPage() {
     (formCourseName && c.courseName.toLowerCase() === formCourseName.toLowerCase()),
   );
   const editingYears = editingSelectedCourse?.years || [];
+
+  if (!canRead) {
+    return (
+      <AccessDenied
+        title="Regulation Marks Setup access required"
+        description="You need the Regulation Marks & Assessment Setup privilege in User Management to view this page."
+      />
+    );
+  }
 
   return (
     <div className="space-y-6 pb-12">
@@ -3321,8 +3348,8 @@ export default function RegulationMarksPage() {
                   variant="primary"
                   size="sm"
                   onClick={() => void handleSaveFormulaFromPlayground()}
-                  disabled={savingFormula}
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                  disabled={savingFormula || !canWrite}
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-50"
                 >
                   <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />

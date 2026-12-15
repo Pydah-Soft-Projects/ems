@@ -207,13 +207,7 @@ function createSettingsRoutes(services) {
 
   router.post(
     ['/regulation-internals', '/regulation-marks'],
-    requirePrivilege(
-      'regulations:internals:write',
-      'settings:payments',
-      'regulations:write',
-      'marks:upload',
-      'internal_exams:write',
-    ),
+    requirePrivilege('regulations:internals:write'),
     asyncHandler(async (req, res) => {
       res.json(
         await services.regulationInternalSettings.saveSetting(
@@ -226,13 +220,7 @@ function createSettingsRoutes(services) {
 
   router.delete(
     ['/regulation-internals/:id', '/regulation-marks/:id'],
-    requirePrivilege(
-      'regulations:internals:write',
-      'settings:payments',
-      'regulations:write',
-      'marks:upload',
-      'internal_exams:write',
-    ),
+    requirePrivilege('regulations:internals:write'),
     asyncHandler(async (req, res) => {
       const id = parseInt(String(req.params.id), 10);
       res.json(await services.regulationInternalSettings.resetSetting(id, req.user));
@@ -259,6 +247,7 @@ function createSettingsRoutes(services) {
 
   router.post(
     ['/regulation-internals/validate-formula', '/regulation-marks/validate-formula'],
+    requirePrivilege('regulations:internals:read', 'regulations:internals:write'),
     asyncHandler(async (req, res) => {
       const { expression, variables } = req.body ?? {};
       res.json(services.regulationInternalSettings.validateAndEvaluateFormula(expression, variables));

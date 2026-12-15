@@ -85,11 +85,6 @@ export const navigation: NavGroup[] = [
         privilege: [
           'regulations:internals:read',
           'regulations:internals:write',
-          'regulations:read',
-          'regulations:write',
-          'marks:read',
-          'marks:upload',
-          'settings:payments',
         ],
       },
       {

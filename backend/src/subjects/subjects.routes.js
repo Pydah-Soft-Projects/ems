@@ -14,7 +14,11 @@ function createSubjectsRoutes(services) {
 
   router.get(
     '/types',
-    requirePrivilege('subjects:read'),
+    requirePrivilege(
+      'subjects:read',
+      'regulations:internals:read',
+      'regulations:internals:write',
+    ),
     asyncHandler(async (req, res) => {
       const activeOnly = String(req.query.activeOnly ?? '') === 'true';
       res.json(
