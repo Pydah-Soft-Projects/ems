@@ -37,15 +37,24 @@ export default function StudentTotalMarksPage() {
   const [notifications, setNotifications] = useState<MarksNotificationResponse>({ exams: [], revaluations: [] });
   const [loadingMasterData, setLoadingMasterData] = useState(true);
 
-  // Selected Academic Scope State
-  const [selectedBatch, setSelectedBatch] = useState<string>('2023-2027');
-  const [selectedCollege, setSelectedCollege] = useState<string>('PYDAH COLLEGE OF ENGINEERING');
-  const [selectedCourse, setSelectedCourse] = useState<string>('B.Tech');
-  const [selectedBranch, setSelectedBranch] = useState<string>('CSE');
+  // Selected Academic Scope State (Regulation -> Linked Batch -> Course -> Branch -> Year -> Sem)
   const [selectedRegulationId, setSelectedRegulationId] = useState<number | null>(null);
-  const [selectedYearOfStudy, setSelectedYearOfStudy] = useState<number>(1);
-  const [selectedSemester, setSelectedSemester] = useState<number>(1);
+  const [selectedBatch, setSelectedBatch] = useState<string>('');
+  const [selectedCollege, setSelectedCollege] = useState<string>('Pydah College of Engineering');
+  const [selectedCourse, setSelectedCourse] = useState<string>('');
+  const [selectedBranch, setSelectedBranch] = useState<string>('');
+  const [selectedYearOfStudy, setSelectedYearOfStudy] = useState<number | ''>('');
+  const [selectedSemester, setSelectedSemester] = useState<number | ''>('');
   const [selectedExamId, setSelectedExamId] = useState<number | null>(null);
+
+  const isScopeComplete = Boolean(
+    selectedRegulationId &&
+      selectedBatch &&
+      selectedCourse &&
+      selectedBranch &&
+      selectedYearOfStudy &&
+      selectedSemester
+  );
 
   // Mapped Subjects from Scope
   const [scopeMappings, setScopeMappings] = useState<SubjectMappingEntry[]>([]);
@@ -115,10 +124,7 @@ export default function StudentTotalMarksPage() {
             }
           }
 
-          // Initial Regulation
-          if (regData && regData.length > 0) {
-            setSelectedRegulationId(regData[0].id);
-          }
+          // Keep all filters unselected initially so data loads only after full selection
         }
       } catch (err) {
         if (isMounted) {
@@ -147,9 +153,6 @@ export default function StudentTotalMarksPage() {
           const courseList = await api.getSdmsCourses(activeCol.id, false).catch(() => []);
           if (isMounted && courseList && courseList.length > 0) {
             setCourses(courseList);
-            if (!courseList.some((c) => c.name.toLowerCase() === selectedCourse.toLowerCase())) {
-              setSelectedCourse(courseList[0].name);
-            }
             return;
           }
         } catch {}
@@ -187,15 +190,16 @@ export default function StudentTotalMarksPage() {
   useEffect(() => {
     let isMounted = true;
     async function loadBranchesForCourse() {
+      if (!selectedCourse) {
+        if (isMounted) setBranches([]);
+        return;
+      }
       const activeCourse = courses.find((c) => c.name.toLowerCase() === selectedCourse.toLowerCase());
       if (activeCourse?.id) {
         try {
           const branchList = await api.getSdmsBranches(activeCourse.id, false).catch(() => []);
           if (isMounted && branchList && branchList.length > 0) {
             setBranches(branchList);
-            if (!branchList.some((b) => b.name.toLowerCase() === selectedBranch.toLowerCase())) {
-              setSelectedBranch(branchList[0].name);
-            }
             return;
           }
         } catch {}
@@ -219,47 +223,91 @@ export default function StudentTotalMarksPage() {
     return () => {
       isMounted = false;
     };
-  }, [selectedCourse, courses, selectedBranch]);
+  }, [selectedCourse, courses]);
 
-  // Available Batches / Academic Years
+  // Current selected regulation object
+  const currentRegulation = useMemo(() => {
+    return regulations.find((r) => r.id === selectedRegulationId) || null;
+  }, [regulations, selectedRegulationId]);
+
+  // Linked Batches for the selected Regulation
   const availableBatches = useMemo(() => {
     const batches = new Set<string>();
-    // From regulations scopes
-    regulations.forEach((r) => {
-      (r.scopes || []).forEach((sc) => {
-        if (sc.batch) batches.add(sc.batch);
-      });
+    (currentRegulation?.scopes || []).forEach((sc) => {
+      if (sc.batch) batches.add(sc.batch);
     });
-    // From exam notifications
-    notifications.exams.forEach((e) => {
-      if (e.batch) batches.add(e.batch);
-    });
-    // Standard default batches
-    ['2024-2028', '2023-2027', '2022-2026', '2021-2025', '2020-2024'].forEach((b) => batches.add(b));
-    return Array.from(batches).sort((a, b) => b.localeCompare(a));
-  }, [regulations, notifications]);
-
-  // Smart Auto-selection of Regulation based on College + Course + Batch
-  useEffect(() => {
-    if (!selectedRegulationId && regulations.length > 0) {
-      const matched = regulations.find((r) =>
-        (r.scopes || []).some(
-          (sc) =>
-            (!selectedBatch || sc.batch === selectedBatch) &&
-            (!selectedCourse || sc.courseName?.toLowerCase() === selectedCourse.toLowerCase())
-        )
-      );
-      if (matched) {
-        setSelectedRegulationId(matched.id);
-      } else {
-        setSelectedRegulationId(regulations[0].id);
-      }
+    if (batches.size === 0 && currentRegulation) {
+      notifications.exams
+        .filter((e) => e.regulationId === currentRegulation.id || e.regulationCode === currentRegulation.code)
+        .forEach((e) => {
+          if (e.batch) batches.add(e.batch);
+        });
     }
-  }, [selectedBatch, selectedCourse, regulations, selectedRegulationId]);
+    if (batches.size === 0) {
+      ['2026', '2025', '2024'].forEach((b) => batches.add(b));
+    }
+    return Array.from(batches).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  }, [currentRegulation, notifications]);
 
-  // 4. Fetch Mapped Subjects directly from Subject Mapping API
+  // Linked Courses for the selected Regulation & Batch
+  const availableCourses = useMemo(() => {
+    const scopeCourses = new Set<string>();
+    (currentRegulation?.scopes || []).forEach((sc) => {
+      if (sc.courseName && (!selectedBatch || !sc.batch || sc.batch === selectedBatch)) {
+        scopeCourses.add(sc.courseName);
+      }
+    });
+    if (scopeCourses.size > 0) {
+      const matched = courses.filter((c) =>
+        Array.from(scopeCourses).some((scName) => scName.toLowerCase() === c.name.toLowerCase())
+      );
+      if (matched.length > 0) return matched;
+      return Array.from(scopeCourses).map((name, idx) => ({
+        id: idx + 1,
+        collegeId: 1,
+        name,
+        code: null,
+        level: 'UG',
+        totalYears: 4,
+        semestersPerYear: 2,
+        isActive: true,
+      }));
+    }
+    return courses;
+  }, [currentRegulation, selectedBatch, courses]);
+
+  // Reset downstream filters when Regulation changes
+  const handleRegulationChange = (rawVal: string) => {
+    const regId = rawVal ? Number(rawVal) : null;
+    setSelectedRegulationId(regId);
+    setSelectedBatch('');
+    setSelectedCourse('');
+    setSelectedBranch('');
+    setSelectedExamId(null);
+    const reg = regulations.find((r) => r.id === regId);
+    const firstCollege = (reg?.scopes || []).find((s) => s.collegeName)?.collegeName;
+    if (firstCollege) setSelectedCollege(firstCollege);
+  };
+
+  const handleBatchChange = (batch: string) => {
+    setSelectedBatch(batch);
+    setSelectedCourse('');
+    setSelectedBranch('');
+    setSelectedExamId(null);
+  };
+
+  const handleCourseChange = (course: string) => {
+    setSelectedCourse(course);
+    setSelectedBranch('');
+    setSelectedExamId(null);
+  };
+
+  // 4. Fetch Mapped Subjects directly from Subject Mapping API (only when all 6 filters selected)
   const loadScopeMappings = useCallback(async () => {
-    if (!selectedRegulationId) return;
+    if (!isScopeComplete || !selectedRegulationId) {
+      setScopeMappings([]);
+      return;
+    }
     setLoadingMappings(true);
     try {
       const maps = await api.getSubjectMappings({
@@ -267,8 +315,8 @@ export default function StudentTotalMarksPage() {
         course: selectedCourse,
         branch: selectedBranch,
         batch: selectedBatch,
-        yearOfStudy: selectedYearOfStudy,
-        semester: selectedSemester,
+        yearOfStudy: Number(selectedYearOfStudy),
+        semester: Number(selectedSemester),
       });
       setScopeMappings(maps || []);
     } catch {
@@ -276,22 +324,27 @@ export default function StudentTotalMarksPage() {
     } finally {
       setLoadingMappings(false);
     }
-  }, [selectedRegulationId, selectedCourse, selectedBranch, selectedBatch, selectedYearOfStudy, selectedSemester]);
+  }, [isScopeComplete, selectedRegulationId, selectedCourse, selectedBranch, selectedBatch, selectedYearOfStudy, selectedSemester]);
 
-  // 5. Fetch Semester Total Marks Ledger from Backend
+  // 5. Fetch Semester Total Marks Ledger from Backend (only when all 6 filters selected)
   const loadLedger = useCallback(async () => {
+    if (!isScopeComplete || !selectedRegulationId) {
+      setLedgerData(null);
+      setErrorMsg('');
+      return;
+    }
     setLoadingLedger(true);
     setErrorMsg('');
     try {
       const res = await api.getSemesterTotalMarks({
         examId: selectedExamId || undefined,
-        regulationId: selectedRegulationId || undefined,
+        regulationId: selectedRegulationId,
         college: selectedCollege,
         course: selectedCourse,
         branch: selectedBranch,
         batch: selectedBatch,
-        yearOfStudy: selectedYearOfStudy,
-        semester: selectedSemester,
+        yearOfStudy: Number(selectedYearOfStudy),
+        semester: Number(selectedSemester),
         search: searchQuery,
         status: statusFilter,
       });
@@ -303,6 +356,7 @@ export default function StudentTotalMarksPage() {
       setLoadingLedger(false);
     }
   }, [
+    isScopeComplete,
     selectedExamId,
     selectedRegulationId,
     selectedCollege,
@@ -343,7 +397,7 @@ export default function StudentTotalMarksPage() {
       const maxInt = Number(s.internalMarks ?? 30);
       const maxExt = Number(s.externalMarks ?? 70);
       const maxTot = Number(s.totalMarks ?? (maxInt + maxExt));
-      const credits = Number(s.credits ?? 3);
+      const credits = s.credits != null ? Number(s.credits) : 3;
 
       map.set(code, {
         id: s.id,
@@ -353,7 +407,7 @@ export default function StudentTotalMarksPage() {
         maxInternalMarks: maxInt,
         maxExternalMarks: maxExt,
         maxTotalMarks: maxTot,
-        credits: credits > 0 ? credits : 3,
+        credits: !Number.isNaN(credits) && credits >= 0 ? credits : 3,
       });
     });
 
@@ -378,11 +432,6 @@ export default function StudentTotalMarksPage() {
   const semesterTotalCredits = useMemo(() => {
     return semesterSubjects.reduce((sum, s) => sum + (s.credits || 0), 0);
   }, [semesterSubjects]);
-
-  // Current selected regulation object
-  const currentRegulation = useMemo(() => {
-    return regulations.find((r) => r.id === selectedRegulationId) || null;
-  }, [regulations, selectedRegulationId]);
 
   // PDF File Drop / Selection Handlers
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
@@ -611,100 +660,25 @@ export default function StudentTotalMarksPage() {
 
       {errorMsg && <Alert tone="danger">{errorMsg}</Alert>}
 
-      {/* PRIMARY ACADEMIC SCOPE SELECTOR */}
+      {/* PRIMARY ACADEMIC SCOPE SELECTOR: Regulation -> Linked Batch -> Course -> Branch -> Year -> Sem */}
       <Card className="border-indigo-100 shadow-sm print:hidden">
         <CardHeader
           title="Academic Scope Selection"
-          description="Select Academic Year / Batch, College, Course, Branch, Year of Study, and Semester to view mapped regulation subjects and student total marks ledger."
+          description="Select Regulation first, then its linked Batch, Course, Branch, Year, and Semester."
         />
         <CardBody className="space-y-4">
-          {/* Row 1: Academic Year / Batch, College, Course, Branch */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {/* Academic Year / Batch */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+            {/* 1. Regulation (First) */}
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                Academic Year / Batch
-              </label>
-              <select
-                value={selectedBatch}
-                onChange={(e) => setSelectedBatch(e.target.value)}
-                className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:border-[var(--primary)]"
-              >
-                {availableBatches.map((b) => (
-                  <option key={b} value={b}>
-                    {b}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* College */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                College / Institution
-              </label>
-              <select
-                value={selectedCollege}
-                onChange={(e) => setSelectedCollege(e.target.value)}
-                className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:border-[var(--primary)]"
-              >
-                {colleges.map((col) => (
-                  <option key={col.id} value={col.name}>
-                    {col.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Course / Programme */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                Course / Programme
-              </label>
-              <select
-                value={selectedCourse}
-                onChange={(e) => setSelectedCourse(e.target.value)}
-                className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:border-[var(--primary)]"
-              >
-                {courses.map((crs) => (
-                  <option key={crs.id} value={crs.name}>
-                    {crs.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Branch / Department */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                Branch / Department
-              </label>
-              <select
-                value={selectedBranch}
-                onChange={(e) => setSelectedBranch(e.target.value)}
-                className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:border-[var(--primary)]"
-              >
-                {branches.map((br) => (
-                  <option key={br.id} value={br.name}>
-                    {br.name} {br.code ? `(${br.code})` : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* Row 2: Regulation, Year of Study, Semester & Quick Semester Pills */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end pt-2 border-t border-slate-100">
-            {/* Regulation */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                Academic Regulation
+                1. Regulation
               </label>
               <select
                 value={selectedRegulationId || ''}
-                onChange={(e) => setSelectedRegulationId(Number(e.target.value))}
+                onChange={(e) => handleRegulationChange(e.target.value)}
                 className="w-full px-3 py-2 text-xs font-bold text-indigo-700 rounded-lg border border-indigo-300 bg-indigo-50/30 focus:outline-hidden focus:border-[var(--primary)]"
               >
+                <option value="">-- Select Regulation --</option>
                 {regulations.map((reg) => (
                   <option key={reg.id} value={reg.id}>
                     {reg.code} - {reg.name}
@@ -713,122 +687,193 @@ export default function StudentTotalMarksPage() {
               </select>
             </div>
 
-            {/* Year of Study */}
+            {/* 2. Linked Batch */}
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                Year of Study
+                2. Batch
+              </label>
+              <select
+                value={selectedBatch}
+                disabled={!selectedRegulationId}
+                onChange={(e) => handleBatchChange(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white disabled:bg-slate-100 disabled:text-slate-400 focus:outline-hidden focus:border-[var(--primary)]"
+              >
+                <option value="">-- Select Batch --</option>
+                {availableBatches.map((b) => (
+                  <option key={b} value={b}>
+                    {b}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* 3. Course */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                3. Course
+              </label>
+              <select
+                value={selectedCourse}
+                disabled={!selectedBatch}
+                onChange={(e) => handleCourseChange(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white disabled:bg-slate-100 disabled:text-slate-400 focus:outline-hidden focus:border-[var(--primary)]"
+              >
+                <option value="">-- Select Course --</option>
+                {availableCourses.map((crs) => (
+                  <option key={crs.id} value={crs.name}>
+                    {crs.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* 4. Branch */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                4. Branch
+              </label>
+              <select
+                value={selectedBranch}
+                disabled={!selectedCourse}
+                onChange={(e) => setSelectedBranch(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white disabled:bg-slate-100 disabled:text-slate-400 focus:outline-hidden focus:border-[var(--primary)]"
+              >
+                <option value="">-- Select Branch --</option>
+                {branches.map((br) => (
+                  <option key={br.id} value={br.name}>
+                    {br.name} {br.code ? `(${br.code})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* 5. Year */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                5. Year
               </label>
               <select
                 value={selectedYearOfStudy}
-                onChange={(e) => setSelectedYearOfStudy(Number(e.target.value))}
+                onChange={(e) => setSelectedYearOfStudy(e.target.value ? Number(e.target.value) : '')}
                 className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:border-[var(--primary)]"
               >
-                <option value={1}>1st Year (I Year)</option>
-                <option value={2}>2nd Year (II Year)</option>
-                <option value={3}>3rd Year (III Year)</option>
-                <option value={4}>4th Year (IV Year)</option>
+                <option value="">-- Select Year --</option>
+                <option value={1}>Year 1</option>
+                <option value={2}>Year 2</option>
+                <option value={3}>Year 3</option>
+                <option value={4}>Year 4</option>
               </select>
             </div>
 
-            {/* Semester */}
+            {/* 6. Semester */}
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                Semester
+                6. Semester
               </label>
               <select
                 value={selectedSemester}
-                onChange={(e) => setSelectedSemester(Number(e.target.value))}
+                onChange={(e) => setSelectedSemester(e.target.value ? Number(e.target.value) : '')}
                 className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:border-[var(--primary)]"
               >
-                <option value={1}>Semester 1 (Odd)</option>
-                <option value={2}>Semester 2 (Even)</option>
+                <option value="">-- Select Sem --</option>
+                <option value={1}>Sem 1</option>
+                <option value={2}>Sem 2</option>
               </select>
-            </div>
-
-            {/* Quick Semester Selector Pills (1-1 to 4-2) */}
-            <div>
-              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">
-                Quick Sem Selector
-              </label>
-              <div className="grid grid-cols-4 gap-1">
-                {[
-                  { y: 1, s: 1, label: '1-1' },
-                  { y: 1, s: 2, label: '1-2' },
-                  { y: 2, s: 1, label: '2-1' },
-                  { y: 2, s: 2, label: '2-2' },
-                  { y: 3, s: 1, label: '3-1' },
-                  { y: 3, s: 2, label: '3-2' },
-                  { y: 4, s: 1, label: '4-1' },
-                  { y: 4, s: 2, label: '4-2' },
-                ].map((pill) => {
-                  const isActive = selectedYearOfStudy === pill.y && selectedSemester === pill.s;
-                  return (
-                    <button
-                      key={pill.label}
-                      type="button"
-                      onClick={() => setYearAndSem(pill.y, pill.s)}
-                      className={`py-1 text-[11px] font-bold rounded text-center transition-all ${
-                        isActive
-                          ? 'bg-[var(--primary)] text-white shadow-2xs'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                      }`}
-                    >
-                      {pill.label}
-                    </button>
-                  );
-                })}
-              </div>
             </div>
           </div>
 
-          {/* Optional Linked Exam Notification Sync */}
-          {notifications.exams.length > 0 && (
-            <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs flex-wrap gap-2">
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-slate-500">Or sync with active Exam Notification:</span>
-                <select
-                  value={selectedExamId || ''}
-                  onChange={(e) => {
-                    const id = e.target.value ? Number(e.target.value) : null;
-                    setSelectedExamId(id);
-                    if (id) {
-                      const exam = notifications.exams.find((ex) => ex.id === id);
-                      if (exam) {
-                        if (exam.branch) setSelectedBranch(exam.branch);
-                        if (exam.course) setSelectedCourse(exam.course);
-                        if (exam.batch) setSelectedBatch(exam.batch);
-                        if (exam.yearOfStudy) setSelectedYearOfStudy(exam.yearOfStudy);
-                        if (exam.semester) setSelectedSemester(exam.semester);
-                        if (exam.regulationId) setSelectedRegulationId(exam.regulationId);
-                      }
-                    }
-                  }}
-                  className="px-2.5 py-1 text-xs font-semibold rounded-md border border-slate-300 bg-white"
-                >
-                  <option value="">-- Manual Academic Scope Selection --</option>
-                  {notifications.exams.map((ex) => (
-                    <option key={ex.id} value={ex.id}>
-                      {ex.title} {ex.regulationCode ? `[${ex.regulationCode}]` : ''} - Sem {ex.semester || '1'} ({ex.type})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                  Reg: {currentRegulation?.code || 'R20'}
-                </span>
-                <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-sky-50 text-sky-700 border border-sky-200">
-                  Sem: {selectedYearOfStudy}-{selectedSemester}
-                </span>
-                <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  Batch: {selectedBatch}
-                </span>
-              </div>
+          {/* Active Scope Summary */}
+          <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs flex-wrap gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                Reg: {currentRegulation?.code || 'N/A'}
+              </span>
+              <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                Batch: {selectedBatch || 'All'}
+              </span>
+              <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-sky-50 text-sky-700 border border-sky-200">
+                {selectedCourse} • {selectedBranch} • {selectedYearOfStudy}-{selectedSemester}
+              </span>
             </div>
-          )}
+            <span className="text-[11px] text-slate-500">
+              Internal marks synced from Academic Portal &amp; EMS exams are included automatically.
+            </span>
+          </div>
         </CardBody>
       </Card>
+
+      {/* INTERNAL COMPONENTS BREAKDOWN FOR SELECTED REGULATION */}
+      {ledgerData?.internalConfig && ledgerData.internalConfig.profiles.length > 0 && (
+        <Card className="border-slate-200 shadow-2xs print:hidden">
+          <CardHeader
+            title={`Internal Evaluation Components (${ledgerData.internalConfig.regulationCode})`}
+            description="Configured internal assessment cycles and components for the selected regulation."
+          />
+          <CardBody className="space-y-3">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {ledgerData.internalConfig.profiles.map((profile) => {
+                const cycles = profile.evaluationComponents?.cycles || [];
+                const typeLabel =
+                  profile.subjectType && profile.subjectType !== 'ALL'
+                    ? profile.subjectType.toUpperCase()
+                    : 'ALL SUBJECTS';
+
+                return (
+                  <div
+                    key={profile.id}
+                    className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-indigo-100 text-indigo-800">
+                        {typeLabel}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-700">
+                        Internal: <strong>{profile.maxInternalMarks}M</strong> • External:{' '}
+                        <strong>{profile.maxExternalMarks}M</strong> • Total:{' '}
+                        <strong>{profile.maxTotalMarks}M</strong>
+                      </span>
+                    </div>
+
+                    {cycles.length > 0 ? (
+                      <div className="flex flex-wrap gap-2">
+                        {cycles.map((cycle) => (
+                          <div
+                            key={cycle.id}
+                            className="flex-1 min-w-[180px] p-2.5 rounded-lg bg-white border border-slate-200"
+                          >
+                            <div className="text-[11px] font-bold text-slate-800 uppercase tracking-wide mb-1">
+                              {cycle.name}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {(cycle.assessments || []).map((a) => (
+                                <span
+                                  key={a.id}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-sky-50 text-sky-800 border border-sky-200"
+                                >
+                                  <span>{a.name}</span>
+                                  <strong className="text-sky-950">({a.maxMarks}M)</strong>
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-500">
+                        Direct Internal Marks (Max {profile.maxInternalMarks}M)
+                      </p>
+                    )}
+
+                    {profile.customFormula && (
+                      <p className="text-[11px] text-slate-500 leading-snug">{profile.customFormula}</p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </CardBody>
+        </Card>
+      )}
 
       {/* PDF / Excel Parsing Upload Section */}
       {showUploadPanel && canUpload && (
@@ -1004,6 +1049,17 @@ export default function StudentTotalMarksPage() {
         </Card>
       )}
 
+      {!isScopeComplete ? (
+        <Card className="border-dashed border-slate-300 bg-slate-50/50">
+          <CardBody className="py-12">
+            <EmptyState
+              title="Select Academic Scope to View Marks"
+              description="Please select Regulation, Batch, Course, Branch, Year, and Semester above to load mapped subjects, internal components, and student total marks."
+            />
+          </CardBody>
+        </Card>
+      ) : (
+        <>
       {/* COMPLETE SHOWING OF SEMESTER SUBJECTS MAPPED TO THIS REGULATION & SCOPE */}
       <Card>
         <CardHeader
@@ -1285,17 +1341,25 @@ export default function StudentTotalMarksPage() {
                                 {sm.isAbsent ? (
                                   <span className="text-rose-600 font-bold">AB</span>
                                 ) : (
-                                  <div className="inline-flex items-center gap-1">
-                                    <span className="font-semibold">{sm.totalMarks}</span>
-                                    {sm.grade && (
-                                      <span
-                                        className={`text-[10px] font-bold px-1 rounded ${
-                                          isFail ? 'bg-rose-200 text-rose-900' : 'bg-slate-100 text-slate-700'
-                                        }`}
-                                      >
-                                        {sm.grade}
+                                  <div className="flex flex-col items-center leading-tight">
+                                    <div className="inline-flex items-center gap-1">
+                                      <span className="font-semibold">
+                                        {sm.totalMarks !== null ? sm.totalMarks : `Int: ${sm.internalMarks}`}
                                       </span>
-                                    )}
+                                      {sm.grade && (
+                                        <span
+                                          className={`text-[10px] font-bold px-1 rounded ${
+                                            isFail ? 'bg-rose-200 text-rose-900' : 'bg-slate-100 text-slate-700'
+                                          }`}
+                                        >
+                                          {sm.grade}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="text-[10px] text-slate-500">
+                                      I:{sm.internalMarks ?? '-'} | E:{sm.externalMarks ?? '-'}
+                                      {sm.internalSource === 'Academic' ? ' (Acad)' : ''}
+                                    </span>
                                   </div>
                                 )}
                               </td>
@@ -1427,6 +1491,8 @@ export default function StudentTotalMarksPage() {
           )}
         </CardBody>
       </Card>
+        </>
+      )}
 
       {/* Student Marks Memo Detail Modal */}
       {activeStudent && (

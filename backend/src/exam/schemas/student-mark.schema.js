@@ -39,6 +39,7 @@ const StudentMark = new EntitySchema({
     // Marks fields
     internalMarks: { type: 'decimal', precision: 5, scale: 2, nullable: true },
     maxInternalMarks: { type: 'decimal', precision: 5, scale: 2, nullable: true },
+    componentMarks: { type: 'simple-json', nullable: true },
     externalMarks: { type: 'decimal', precision: 5, scale: 2, nullable: true },
     maxExternalMarks: { type: 'decimal', precision: 5, scale: 2, nullable: true },
     totalMarks: { type: 'decimal', precision: 5, scale: 2, nullable: true },

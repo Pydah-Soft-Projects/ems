@@ -60,6 +60,7 @@ export interface ParsedMarkRow {
   subjectName?: string;
   internalMarks?: string | number;
   maxInternalMarks?: string | number;
+  componentMarks?: Record<string, number> | null;
   externalMarks?: string | number;
   maxExternalMarks?: string | number;
   totalMarks?: string | number;
@@ -227,6 +228,8 @@ export interface StudentSemesterSubjectMark {
   type: string;
   internalMarks: number | null;
   maxInternalMarks: number;
+  componentMarks?: Record<string, number> | null;
+  internalSource?: string | null;
   externalMarks: number | null;
   maxExternalMarks: number;
   totalMarks: number | null;
@@ -277,6 +280,41 @@ export interface SemesterTotalMarksResponse {
     course: string;
     branch: string;
     batch?: string | null;
+  } | null;
+  internalConfig?: {
+    regulationCode: string;
+    profiles: Array<{
+      id: number;
+      subjectType: string;
+      maxInternalMarks: number;
+      maxExternalMarks: number;
+      maxTotalMarks: number;
+      minPassMarks: number;
+      minExternalPassMarks: number;
+      minTotalPassMarks: number;
+      customFormula?: string | null;
+      evaluationComponents?: {
+        architecture?: string;
+        cycles?: Array<{
+          id: string;
+          name: string;
+          code: string;
+          combinationRule?: string;
+          scaledMaxMarks?: number;
+          assessments?: Array<{
+            id: string;
+            name: string;
+            code: string;
+            maxMarks: number;
+          }>;
+        }>;
+        cycleAggregation?: {
+          rule?: string;
+          bestWeight?: number;
+          otherWeight?: number;
+        };
+      } | null;
+    }>;
   } | null;
   branches: string[];
   semesterSubjects: SemesterSubjectDetail[];

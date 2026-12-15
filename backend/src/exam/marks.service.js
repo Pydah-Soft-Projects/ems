@@ -493,6 +493,7 @@ class MarksService {
 
         if (Array.isArray(sdmsStudents)) {
           for (const s of sdmsStudents) {
+            if (String(s.studentStatus || '').trim().toLowerCase() === 'admission cancelled') continue;
             const roll = (s.pinNo || s.admissionNumber || '').trim();
             if (!roll) continue;
             if (
@@ -903,6 +904,68 @@ class MarksService {
     const rollPattern = /\b([0-9]{2,5}[A-Z0-9]{3,8}|[A-Z0-9]{10,12})\b/i;
     const subjectCodePattern = /\b([A-Z0-9]{3,8}-[A-Z0-9]{1,5}|[A-Z]{2,4}[0-9]{3,5}|[0-9]{2}[A-Z]{2,4}[0-9]{2,4})\b/i;
     const gradePattern = /\b(O|A\+|A|B\+|B|C|D|E|F|AB|ABSENT|PASS|FAIL|P)\b/i;
+
+    // 4B. Also pull any component-wise / total internal marks from Academic DB (student_database.internal_marks)
+    if (this.sdms && this.sdms.dataSource && subjectCodes.length > 0) {
+      try {
+        const placeholders = subjectCodes.map(() => '?').join(',');
+        const acadRows = await this.sdms.dataSource.query(
+          `SELECT COALESCE(NULLIF(TRIM(st.pin_no), ''), TRIM(st.admission_number)) AS rollNumber,
+                  st.student_name AS studentName,
+                  UPPER(TRIM(sub.code)) AS subjectCode,
+                  im.marks_type AS marksType,
+                  im.marks AS marks,
+                  im.max_marks AS maxMarks
+           FROM internal_marks im
+           JOIN students st ON st.id = im.student_id
+           JOIN subjects sub ON sub.id = im.subject_id
+           WHERE UPPER(TRIM(sub.code)) IN (${placeholders})
+             AND (st.student_status IS NULL OR LOWER(TRIM(st.student_status)) != 'admission cancelled')`,
+          subjectCodes,
+        );
+        for (const ar of acadRows || []) {
+          const r = String(ar.rollNumber || '').toUpperCase().trim();
+          const sc = String(ar.subjectCode || '').toUpperCase().trim();
+          if (!r || !sc || cancelledRolls.has(r)) continue;
+          if (hadSdmsStudents && !studentMap.has(r)) continue;
+
+          const key = `${r}|${sc}`;
+          const mType = String(ar.marksType || 'INTERNAL').toUpperCase().trim();
+          const mVal = ar.marks != null ? Number(ar.marks) : null;
+          if (mVal === null || Number.isNaN(mVal)) continue;
+
+          let current = marksByStudentSub.get(key) || {
+            studentRollNumber: r,
+            studentName: ar.studentName || '',
+            subjectCode: sc,
+            subjectName: subjectsMap.get(sc)?.name || '',
+            internalMarks: null,
+            maxInternalMarks: subjectsMap.get(sc)?.maxInternalMarks ?? null,
+            componentMarks: null,
+            internalSource: 'Academic',
+            externalMarks: null,
+            maxExternalMarks: null,
+            totalMarks: null,
+            maxTotalMarks: null,
+            grade: null,
+            gradePoints: null,
+            credits: null,
+            passed: null,
+            isAbsent: false,
+            revaluation: null,
+          };
+
+          current.componentMarks = { ...(current.componentMarks || {}), [mType]: mVal };
+          if (!current.internalSource) current.internalSource = 'Academic';
+          if (current.internalMarks == null && ['INTERNAL', 'TOTAL', 'FINAL'].includes(mType)) {
+            current.internalMarks = mVal;
+          }
+          marksByStudentSub.set(key, current);
+        }
+      } catch (acadErr) {
+        // Ignore if student_database.internal_marks or subjects schema differs
+      }
+    }
 
     const computeGradePoints = (grade) => {
       const g = String(grade || '').toUpperCase().trim();
@@ -1856,13 +1919,15 @@ class MarksService {
       } catch (err) {}
     }
 
-    // Resolve matching exam notification if possible
+    // Resolve matching exam notification(s) if possible (do NOT fall back to unrelated exams)
     let exam = null;
+    let matchingExams = [];
     if (examId) {
       exam = await this.examRepo.findOne({
         where: { id: examId },
         relations: ['examSubjects', 'examSubjects.subject', 'regulation', 'scopes'],
       });
+      if (exam) matchingExams = [exam];
     } else {
       const qb = this.examRepo.createQueryBuilder('e')
         .leftJoinAndSelect('e.examSubjects', 'examSubjects')
@@ -1887,20 +1952,19 @@ class MarksService {
         qb.andWhere('(e.batch = :batch OR e.batch IS NULL)', { batch: targetBatch });
       }
 
-      exam = await qb.getOne().catch(() => null);
-
-      if (!exam) {
-        // Fallback to most recent exam
-        exam = await this.examRepo.findOne({
-          relations: ['examSubjects', 'examSubjects.subject', 'regulation', 'scopes'],
-          order: { createdAt: 'DESC' },
-        }).catch(() => null);
-      }
+      matchingExams = await qb.getMany().catch(() => []);
+      exam = matchingExams.find((e) => e.examCategory === 'EXTERNAL') || matchingExams[0] || null;
     }
 
     // 1. Resolve Regulation & Scope Metadata
     let regCode = exam?.regulation?.code || regulationCode || 'N/A';
     if (!regId && exam?.regulationId) regId = exam.regulationId;
+    if (regId && regCode === 'N/A' && this.regulationRepo) {
+      try {
+        const regRow = await this.regulationRepo.findOne({ where: { id: regId } });
+        if (regRow?.code) regCode = regRow.code;
+      } catch {}
+    }
 
     const resolvedScope = {
       regulationId: regId || exam?.regulationId || null,
@@ -1956,7 +2020,7 @@ class MarksService {
           const maxInt = Number(s.internalMarks ?? 30);
           const maxExt = Number(s.externalMarks ?? 70);
           const maxTot = Number(s.totalMarks ?? (maxInt + maxExt));
-          const credits = Number(s.credits ?? 3);
+          const credits = s.credits != null ? Number(s.credits) : 3;
 
           subjectsMap.set(code, {
             id: s.id,
@@ -1966,7 +2030,7 @@ class MarksService {
             maxInternalMarks: maxInt,
             maxExternalMarks: maxExt,
             maxTotalMarks: maxTot,
-            credits: credits > 0 ? credits : 3,
+            credits: !Number.isNaN(credits) && credits >= 0 ? credits : 3,
           });
         }
       } catch (mErr) {
@@ -1974,9 +2038,14 @@ class MarksService {
       }
     }
 
-    // B. Also include any subjects configured directly on the Exam
+    // B. Also include any subjects configured directly on the Exam (filtered by selected branch)
     if (exam && exam.examSubjects) {
+      const targetBrLower = (resolvedScope.branch || '').trim().toLowerCase();
       for (const es of exam.examSubjects) {
+        if (targetBrLower && targetBrLower !== 'all' && es.branch) {
+          const esBrLower = String(es.branch).trim().toLowerCase();
+          if (esBrLower !== 'all' && esBrLower !== targetBrLower) continue;
+        }
         const code = String(es.subject?.code || '').toUpperCase().trim();
         if (!code || subjectsMap.has(code)) continue;
 
@@ -1991,7 +2060,7 @@ class MarksService {
         const maxInt = Number(es.subject?.internalMarks ?? 30);
         const maxExt = Number(es.subject?.externalMarks ?? 70);
         const maxTot = Number(es.subject?.totalMarks ?? (maxInt + maxExt));
-        const credits = Number(es.subject?.credits ?? 3);
+        const credits = es.subject?.credits != null ? Number(es.subject.credits) : 3;
 
         subjectsMap.set(code, {
           id: es.subjectId,
@@ -2001,7 +2070,7 @@ class MarksService {
           maxInternalMarks: maxInt,
           maxExternalMarks: maxExt,
           maxTotalMarks: maxTot,
-          credits: credits > 0 ? credits : 3,
+          credits: !Number.isNaN(credits) && credits >= 0 ? credits : 3,
         });
       }
     }
@@ -2010,8 +2079,9 @@ class MarksService {
     const semesterTotalMaxMarks = semesterSubjects.reduce((sum, s) => sum + (s.maxTotalMarks || 100), 0);
     const semesterTotalCredits = semesterSubjects.reduce((sum, s) => sum + (s.credits || 0), 0);
 
-    // 3. Find Enrolled / Scope Students
+    // 3. Find Enrolled / Scope Students (excluding Admission Cancelled)
     const studentMap = new Map();
+    const cancelledRolls = new Set();
 
     // A. From SDMS
     if (this.sdms && this.sdms.studentRepo) {
@@ -2049,6 +2119,10 @@ class MarksService {
         for (const st of sdmsStudents) {
           const r = String(st.pinNo || st.admissionNumber || '').toUpperCase().trim();
           if (!r) continue;
+          if (String(st.studentStatus || '').trim().toLowerCase() === 'admission cancelled') {
+            cancelledRolls.add(r);
+            continue;
+          }
           studentMap.set(r, {
             rollNumber: r,
             studentName: st.studentName || '',
@@ -2067,7 +2141,7 @@ class MarksService {
         const apps = await this.applicationRepo.find({ where: { examId: exam.id } });
         for (const a of apps) {
           const r = String(a.studentRollNumber || '').toUpperCase().trim();
-          if (!r) continue;
+          if (!r || cancelledRolls.has(r)) continue;
           if (!studentMap.has(r)) {
             studentMap.set(r, {
               rollNumber: r,
@@ -2080,29 +2154,62 @@ class MarksService {
       } catch (aErr) {}
     }
 
-    // 4. Query all marks for this scope / exam
+    // 4. Query all marks for this scope / exam(s) PLUS Academic-forwarded internal marks (examId IS NULL)
     const subjectCodes = Array.from(subjectsMap.keys());
+    const matchingExamIds = matchingExams.map((e) => e.id);
+    const examById = new Map(matchingExams.map((e) => [e.id, e]));
     let existingMarks = [];
 
-    if (exam) {
-      existingMarks = await this.markRepo.find({
-        where: { examId: exam.id },
-        order: { studentRollNumber: 'ASC', subjectCode: 'ASC' },
-      });
-    } else if (subjectCodes.length > 0) {
-      existingMarks = await this.markRepo.createQueryBuilder('m')
-        .where('m.subjectCode IN (:...codes)', { codes: subjectCodes })
+    if (matchingExamIds.length > 0 && subjectCodes.length > 0) {
+      existingMarks = await this.markRepo
+        .createQueryBuilder('m')
+        .where(
+          '(m.examId IN (:...examIds) OR (m.examId IS NULL AND m.revaluationId IS NULL AND UPPER(m.subjectCode) IN (:...codes)))',
+          { examIds: matchingExamIds, codes: subjectCodes },
+        )
         .orderBy('m.studentRollNumber', 'ASC')
         .addOrderBy('m.subjectCode', 'ASC')
+        .addOrderBy('m.updatedAt', 'ASC')
+        .getMany();
+    } else if (matchingExamIds.length > 0) {
+      existingMarks = await this.markRepo
+        .createQueryBuilder('m')
+        .where('m.examId IN (:...examIds)', { examIds: matchingExamIds })
+        .orderBy('m.studentRollNumber', 'ASC')
+        .addOrderBy('m.subjectCode', 'ASC')
+        .addOrderBy('m.updatedAt', 'ASC')
+        .getMany();
+    } else if (subjectCodes.length > 0) {
+      existingMarks = await this.markRepo
+        .createQueryBuilder('m')
+        .where('UPPER(m.subjectCode) IN (:...codes)', { codes: subjectCodes })
+        .andWhere('m.revaluationId IS NULL')
+        .orderBy('m.studentRollNumber', 'ASC')
+        .addOrderBy('m.subjectCode', 'ASC')
+        .addOrderBy('m.updatedAt', 'ASC')
         .getMany();
     }
+
+    const hadSdmsStudents = studentMap.size > 0;
 
     // Map marks by `${roll}|${subjectCode}`
     const marksByStudentSub = new Map();
     for (const m of existingMarks) {
       const r = String(m.studentRollNumber || '').toUpperCase().trim();
       const sc = String(m.subjectCode || '').toUpperCase().trim();
+      if (!r || !sc || cancelledRolls.has(r)) continue;
+
+      // For unlinked Academic-forwarded marks (examId == null), avoid pulling in students from other batches when SDMS list is loaded
+      if (m.examId == null && hadSdmsStudents && !studentMap.has(r)) {
+        continue;
+      }
+
       const key = `${r}|${sc}`;
+      const catUpper = String(m.category || '').toUpperCase();
+      const isAcademicSynced =
+        String(m.status || '').toLowerCase() === 'synced' ||
+        String(m.uploadedBy || '').toLowerCase().includes('academic') ||
+        (m.examId == null && catUpper === 'INTERNAL');
 
       let current = marksByStudentSub.get(key) || {
         studentRollNumber: r,
@@ -2111,6 +2218,8 @@ class MarksService {
         subjectName: m.subjectName || '',
         internalMarks: null,
         maxInternalMarks: m.maxInternalMarks != null ? Number(m.maxInternalMarks) : null,
+        componentMarks: null,
+        internalSource: null,
         externalMarks: null,
         maxExternalMarks: m.maxExternalMarks != null ? Number(m.maxExternalMarks) : null,
         totalMarks: null,
@@ -2124,7 +2233,13 @@ class MarksService {
       };
 
       if (m.studentName && !current.studentName) current.studentName = m.studentName;
-      if (m.internalMarks != null) current.internalMarks = Number(m.internalMarks);
+      if (m.componentMarks && typeof m.componentMarks === 'object') {
+        current.componentMarks = { ...(current.componentMarks || {}), ...m.componentMarks };
+      }
+      if (m.internalMarks != null) {
+        current.internalMarks = Number(m.internalMarks);
+        current.internalSource = isAcademicSynced ? 'Academic' : 'EMS';
+      }
       if (m.maxInternalMarks != null) current.maxInternalMarks = Number(m.maxInternalMarks);
       if (m.externalMarks != null) current.externalMarks = Number(m.externalMarks);
       if (m.maxExternalMarks != null) current.maxExternalMarks = Number(m.maxExternalMarks);
@@ -2134,11 +2249,16 @@ class MarksService {
       if (m.gradePoints != null) current.gradePoints = Number(m.gradePoints);
       if (m.credits != null && Number(m.credits) > 0) current.credits = Number(m.credits);
       if (m.passed != null) current.passed = !!m.passed;
-      if (m.isAbsent) current.isAbsent = true;
+      if (m.isAbsent && catUpper !== 'INTERNAL') current.isAbsent = true;
 
-      if (m.category === 'REVALUATION' && m.updatedGrade) {
+      if (catUpper === 'REVALUATION' && m.updatedGrade) {
         current.grade = m.updatedGrade;
         if (m.updatedMarks != null) current.totalMarks = Number(m.updatedMarks);
+      }
+
+      // Track exam reference if linked to a matching exam
+      if (m.examId != null && examById.has(m.examId) && m.internalMarks != null) {
+        current.internalExamName = examById.get(m.examId)?.name || null;
       }
 
       marksByStudentSub.set(key, current);
@@ -2151,6 +2271,68 @@ class MarksService {
           branch: resolvedScope.branch || 'GENERAL',
           section: null,
         });
+      }
+    }
+
+    // 4B. Also pull any component-wise / total internal marks from Academic DB (student_database.internal_marks)
+    if (this.sdms && this.sdms.dataSource && subjectCodes.length > 0) {
+      try {
+        const placeholders = subjectCodes.map(() => '?').join(',');
+        const acadRows = await this.sdms.dataSource.query(
+          `SELECT COALESCE(NULLIF(TRIM(st.pin_no), ''), TRIM(st.admission_number)) AS rollNumber,
+                  st.student_name AS studentName,
+                  UPPER(TRIM(sub.code)) AS subjectCode,
+                  im.marks_type AS marksType,
+                  im.marks AS marks,
+                  im.max_marks AS maxMarks
+           FROM internal_marks im
+           JOIN students st ON st.id = im.student_id
+           JOIN subjects sub ON sub.id = im.subject_id
+           WHERE UPPER(TRIM(sub.code)) IN (${placeholders})
+             AND (st.student_status IS NULL OR LOWER(TRIM(st.student_status)) != 'admission cancelled')`,
+          subjectCodes,
+        );
+        for (const ar of acadRows || []) {
+          const r = String(ar.rollNumber || '').toUpperCase().trim();
+          const sc = String(ar.subjectCode || '').toUpperCase().trim();
+          if (!r || !sc || cancelledRolls.has(r)) continue;
+          if (hadSdmsStudents && !studentMap.has(r)) continue;
+
+          const key = `${r}|${sc}`;
+          const mType = String(ar.marksType || 'INTERNAL').toUpperCase().trim();
+          const mVal = ar.marks != null ? Number(ar.marks) : null;
+          if (mVal === null || Number.isNaN(mVal)) continue;
+
+          let current = marksByStudentSub.get(key) || {
+            studentRollNumber: r,
+            studentName: ar.studentName || '',
+            subjectCode: sc,
+            subjectName: subjectsMap.get(sc)?.name || '',
+            internalMarks: null,
+            maxInternalMarks: subjectsMap.get(sc)?.maxInternalMarks ?? null,
+            componentMarks: null,
+            internalSource: 'Academic',
+            externalMarks: null,
+            maxExternalMarks: null,
+            totalMarks: null,
+            maxTotalMarks: null,
+            grade: null,
+            gradePoints: null,
+            credits: null,
+            passed: null,
+            isAbsent: false,
+            revaluation: null,
+          };
+
+          current.componentMarks = { ...(current.componentMarks || {}), [mType]: mVal };
+          if (!current.internalSource) current.internalSource = 'Academic';
+          if (current.internalMarks == null && ['INTERNAL', 'TOTAL', 'FINAL'].includes(mType)) {
+            current.internalMarks = mVal;
+          }
+          marksByStudentSub.set(key, current);
+        }
+      } catch (acadErr) {
+        // Ignore if student_database.internal_marks or subjects schema differs
       }
     }
 
@@ -2257,6 +2439,8 @@ class MarksService {
           type: sub.type,
           internalMarks: intMarks,
           maxInternalMarks: sub.maxInternalMarks,
+          componentMarks: record?.componentMarks ?? null,
+          internalSource: record?.internalSource ?? null,
           externalMarks: extMarks,
           maxExternalMarks: sub.maxExternalMarks,
           totalMarks: totMarks,
@@ -2349,6 +2533,61 @@ class MarksService {
       ? Number((evaluated.reduce((acc, s) => acc + s.sgpa, 0) / evaluated.length).toFixed(2))
       : 0;
 
+    // 7. Load Regulation Internal Component Profiles (Theory, Practical, or Default)
+    const internalProfiles = [];
+    if (this.regInternalSettings && typeof this.regInternalSettings.getSettingForRegulation === 'function' && (regId || regCode !== 'N/A')) {
+      const seenProfileIds = new Set();
+      for (const st of ['theory', 'practical']) {
+        try {
+          const cfg = await this.regInternalSettings.getSettingForRegulation(
+            regId || regCode,
+            resolvedScope.course,
+            resolvedScope.yearOfStudy,
+            st,
+          );
+          if (cfg && cfg.id && !seenProfileIds.has(cfg.id)) {
+            seenProfileIds.add(cfg.id);
+            internalProfiles.push({
+              id: cfg.id,
+              subjectType: cfg.subjectType || 'ALL',
+              maxInternalMarks: Number(cfg.maxInternalMarks ?? 0),
+              maxExternalMarks: Number(cfg.maxExternalMarks ?? 0),
+              maxTotalMarks: Number(cfg.maxTotalMarks ?? 0),
+              minPassMarks: Number(cfg.minPassMarks ?? 0),
+              minExternalPassMarks: Number(cfg.minExternalPassMarks ?? 0),
+              minTotalPassMarks: Number(cfg.minTotalPassMarks ?? 0),
+              customFormula: cfg.customFormula || null,
+              evaluationComponents: cfg.evaluationComponents || null,
+            });
+          }
+        } catch {}
+      }
+      if (internalProfiles.length === 0) {
+        try {
+          const cfg = await this.regInternalSettings.getSettingForRegulation(
+            regId || regCode,
+            resolvedScope.course,
+            resolvedScope.yearOfStudy,
+            null,
+          );
+          if (cfg) {
+            internalProfiles.push({
+              id: cfg.id || 0,
+              subjectType: cfg.subjectType || 'ALL',
+              maxInternalMarks: Number(cfg.maxInternalMarks ?? 0),
+              maxExternalMarks: Number(cfg.maxExternalMarks ?? 0),
+              maxTotalMarks: Number(cfg.maxTotalMarks ?? 0),
+              minPassMarks: Number(cfg.minPassMarks ?? 0),
+              minExternalPassMarks: Number(cfg.minExternalPassMarks ?? 0),
+              minTotalPassMarks: Number(cfg.minTotalPassMarks ?? 0),
+              customFormula: cfg.customFormula || null,
+              evaluationComponents: cfg.evaluationComponents || null,
+            });
+          }
+        } catch {}
+      }
+    }
+
     return {
       notification: exam ? {
         id: exam.id,
@@ -2365,6 +2604,10 @@ class MarksService {
         status: exam.status,
       } : null,
       semesterScope: resolvedScope,
+      internalConfig: {
+        regulationCode: regCode,
+        profiles: internalProfiles,
+      },
       branches: Array.from(new Set(studentRows.map((s) => s.branch).filter(Boolean))),
       semesterSubjects,
       semesterTotalMaxMarks,
@@ -2456,6 +2699,68 @@ class MarksService {
           }
         }
       } catch (err) {}
+    }
+
+    // 4B. Also pull any component-wise / total internal marks from Academic DB (student_database.internal_marks)
+    if (this.sdms && this.sdms.dataSource && subjectCodes.length > 0) {
+      try {
+        const placeholders = subjectCodes.map(() => '?').join(',');
+        const acadRows = await this.sdms.dataSource.query(
+          `SELECT COALESCE(NULLIF(TRIM(st.pin_no), ''), TRIM(st.admission_number)) AS rollNumber,
+                  st.student_name AS studentName,
+                  UPPER(TRIM(sub.code)) AS subjectCode,
+                  im.marks_type AS marksType,
+                  im.marks AS marks,
+                  im.max_marks AS maxMarks
+           FROM internal_marks im
+           JOIN students st ON st.id = im.student_id
+           JOIN subjects sub ON sub.id = im.subject_id
+           WHERE UPPER(TRIM(sub.code)) IN (${placeholders})
+             AND (st.student_status IS NULL OR LOWER(TRIM(st.student_status)) != 'admission cancelled')`,
+          subjectCodes,
+        );
+        for (const ar of acadRows || []) {
+          const r = String(ar.rollNumber || '').toUpperCase().trim();
+          const sc = String(ar.subjectCode || '').toUpperCase().trim();
+          if (!r || !sc || cancelledRolls.has(r)) continue;
+          if (hadSdmsStudents && !studentMap.has(r)) continue;
+
+          const key = `${r}|${sc}`;
+          const mType = String(ar.marksType || 'INTERNAL').toUpperCase().trim();
+          const mVal = ar.marks != null ? Number(ar.marks) : null;
+          if (mVal === null || Number.isNaN(mVal)) continue;
+
+          let current = marksByStudentSub.get(key) || {
+            studentRollNumber: r,
+            studentName: ar.studentName || '',
+            subjectCode: sc,
+            subjectName: subjectsMap.get(sc)?.name || '',
+            internalMarks: null,
+            maxInternalMarks: subjectsMap.get(sc)?.maxInternalMarks ?? null,
+            componentMarks: null,
+            internalSource: 'Academic',
+            externalMarks: null,
+            maxExternalMarks: null,
+            totalMarks: null,
+            maxTotalMarks: null,
+            grade: null,
+            gradePoints: null,
+            credits: null,
+            passed: null,
+            isAbsent: false,
+            revaluation: null,
+          };
+
+          current.componentMarks = { ...(current.componentMarks || {}), [mType]: mVal };
+          if (!current.internalSource) current.internalSource = 'Academic';
+          if (current.internalMarks == null && ['INTERNAL', 'TOTAL', 'FINAL'].includes(mType)) {
+            current.internalMarks = mVal;
+          }
+          marksByStudentSub.set(key, current);
+        }
+      } catch (acadErr) {
+        // Ignore if student_database.internal_marks or subjects schema differs
+      }
     }
 
     const computeGradePoints = (grade) => {
@@ -2552,6 +2857,10 @@ class MarksService {
         subjectName: r.subjectName ? String(r.subjectName).trim() : (subInfo.name || prior?.subjectName || null),
         internalMarks: intMarks,
         maxInternalMarks: subInfo.internalMarks,
+        componentMarks:
+          r.componentMarks && typeof r.componentMarks === 'object'
+            ? r.componentMarks
+            : prior?.componentMarks || null,
         externalMarks: extMarks,
         maxExternalMarks: subInfo.externalMarks,
         totalMarks: totMarks,
