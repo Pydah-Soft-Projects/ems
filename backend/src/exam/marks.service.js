@@ -2610,10 +2610,11 @@ class MarksService {
 
   /**
    * Calculate marks entry deadline and effective lock status for a subject.
-   * Internal marks entry is permitted for up to 4 calendar days from the examination date.
+   * Internal marks entry is permitted for up to 7 calendar days from the examination date by default,
+   * or up to the custom marksEntryDeadline if configured on the exam subject.
    * Expired entries are automatically locked, unless an active manual unlock override exists.
    */
-  calculateSubjectDeadline(examDateStr, overrideLock = null) {
+  calculateSubjectDeadline(examDateStr, overrideLock = null, customDeadlineStr = null) {
     if (!examDateStr) {
       const isLocked = overrideLock ? !overrideLock.isUnlocked : false;
       return {
@@ -2646,11 +2647,19 @@ class MarksService {
     }
 
     const [, y, m, d] = match;
-    const baseDate = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)));
-    // Add 4 calendar days
-    baseDate.setUTCDate(baseDate.getUTCDate() + 4);
-    const deadlineDate = baseDate.toISOString().slice(0, 10);
-    // End of 4th day in Asia/Kolkata (23:59:59.999 IST = 18:29:59.999 UTC)
+    const customMatch = customDeadlineStr
+      ? String(customDeadlineStr).trim().match(/^(\d{4})-(\d{2})-(\d{2})/)
+      : null;
+    let deadlineDate;
+    if (customMatch) {
+      deadlineDate = `${customMatch[1]}-${customMatch[2]}-${customMatch[3]}`;
+    } else {
+      const baseDate = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)));
+      // Default: 7 calendar days from exam date
+      baseDate.setUTCDate(baseDate.getUTCDate() + 7);
+      deadlineDate = baseDate.toISOString().slice(0, 10);
+    }
+    // End of deadline day in Asia/Kolkata (23:59:59.999 IST)
     const deadlineEndMs = new Date(`${deadlineDate}T23:59:59.999+05:30`).getTime();
     // Start of exam date in Asia/Kolkata (00:00:00.000 IST)
     const examStartMs = new Date(`${y}-${m}-${d}T00:00:00.000+05:30`).getTime();
@@ -2805,7 +2814,11 @@ class MarksService {
       if (!subjectCodeMap.has(cKey)) {
         const subExamDate = es.examDate || exam.examinationStartDate || null;
         const subOverride = lockMap.get(cKey) || allOverride;
-        const deadlineInfo = this.calculateSubjectDeadline(subExamDate, subOverride);
+        const deadlineInfo = this.calculateSubjectDeadline(
+          subExamDate,
+          subOverride,
+          es.marksEntryDeadline || null,
+        );
 
         const subInfo = {
           id: es.subjectId,

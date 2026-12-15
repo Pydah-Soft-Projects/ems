@@ -32,6 +32,21 @@ async function columnNames(dataSource, table) {
 async function ensureLateFeeSlabDateColumns(dataSource, log = console) {
   if (!dataSource?.isInitialized) return { migrated: false, skipped: true };
 
+  try {
+    const examSubjectCols = await columnNames(dataSource, 'exam_subjects');
+    if (examSubjectCols.size > 0 && !examSubjectCols.has('marksEntryDeadline')) {
+      await dataSource.query(
+        'ALTER TABLE exam_subjects ADD COLUMN marksEntryDeadline DATE NULL AFTER examDate',
+      );
+      log?.info?.(
+        { event: 'schema.exam_subjects_deadline_added' },
+        'Added marksEntryDeadline column to exam_subjects',
+      );
+    }
+  } catch {
+    // Ignore if table doesn't exist yet or column already exists
+  }
+
   const cols = await columnNames(dataSource, 'late_fee_slabs');
   if (cols.size === 0) {
     return { migrated: false, skipped: true };

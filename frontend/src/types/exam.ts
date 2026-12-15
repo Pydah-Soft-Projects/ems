@@ -23,6 +23,7 @@ export interface ExamSubject {
   section?: string | null;
   fee: number | string;
   examDate?: string | null;
+  marksEntryDeadline?: string | null;
   session?: ExamSession | null;
   startTime?: string | null;
   endTime?: string | null;
@@ -118,6 +119,7 @@ export interface ExamSubjectFeeInput {
   section?: string;
   fee: number;
   examDate?: string | null;
+  marksEntryDeadline?: string | null;
   session?: ExamSession;
   startTime?: string;
   endTime?: string;
@@ -130,6 +132,7 @@ export interface ExamSubjectDateInput {
   branch?: string | null;
   section?: string | null;
   examDate?: string | null;
+  marksEntryDeadline?: string | null;
   session?: ExamSession | null;
   startTime?: string | null;
   endTime?: string | null;

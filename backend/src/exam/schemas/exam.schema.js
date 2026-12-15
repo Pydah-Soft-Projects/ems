@@ -119,6 +119,7 @@ const ExamSubject = new EntitySchema({
     section: { type: 'varchar', length: 64, nullable: true },
     fee: { type: 'decimal', precision: 10, scale: 2 },
     examDate: { type: 'date', nullable: true, transformer: dateTransformer },
+    marksEntryDeadline: { type: 'date', nullable: true, transformer: dateTransformer },
     /** 'FN' (forenoon) or 'AN' (afternoon) */
     session: { type: 'varchar', length: 2, nullable: true },
     startTime: { type: 'varchar', length: 5, nullable: true },
