@@ -3298,12 +3298,6 @@ class ExamService {
     }
 
     examMatchesStudentRegulationAndBatch(exam, student, studentRegulationIds) {
-        const studentCollege = String(student?.college ?? '').trim().toLowerCase();
-        const examCollege = String(exam?.college ?? '').trim().toLowerCase();
-        if (studentCollege && examCollege && studentCollege !== examCollege) {
-            return false;
-        }
-
         const studentBatch = String(student?.batch ?? '').trim().toLowerCase();
         if (!studentBatch) return false;
 
