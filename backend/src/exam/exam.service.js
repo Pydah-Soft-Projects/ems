@@ -3412,11 +3412,17 @@ class ExamService {
                 );
                 const openTypes = hasPaidApp ? [] : allowedTypes;
 
-                const branchSubjects = this.examSubjectsForBranch(
+                const branchSubjectsRaw = this.examSubjectsForBranch(
                     exam,
                     student.branch,
                     student.section,
                 );
+                const seenSubjectIds = new Set();
+                const branchSubjects = branchSubjectsRaw.filter((es) => {
+                    if (seenSubjectIds.has(es.subjectId)) return false;
+                    seenSubjectIds.add(es.subjectId);
+                    return true;
+                });
                 const supplyStatuses = allowedTypes.includes(ExamType.SUPPLY)
                     ? await this.supplyResultStatus(exam, roll, branchSubjects)
                     : new Map();
