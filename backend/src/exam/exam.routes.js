@@ -1,6 +1,7 @@
 'use strict';
 
 const { Router } = require('express');
+const { config } = require('../config');
 const { asyncHandler } = require('../common/asyncHandler');
 const { FeeStatus } = require('./schemas/exam.enums');
 const { requireStaff, requirePrivilege } = require('../middleware/auth');
@@ -573,6 +574,37 @@ function createFeesRoutes(services) {
     asyncHandler(async (req, res) => {
       const payment = await services.exam.getPayment(parseId(req.params.id));
       res.json(services.exam.withVerificationMeta(payment));
+    }),
+  );
+  router.get(
+    '/print-settings',
+    requireStaff,
+    requirePrivilege('fees:read'),
+    asyncHandler(async (_req, res) => {
+      res.json(await services.exam.getFeeManagementPrintSettings());
+    }),
+  );
+  router.get(
+    '/payments/:id/print',
+    requireStaff,
+    requirePrivilege('fees:read'),
+    asyncHandler(async (req, res) => {
+      const html = await services.exam.fetchReceiptPrintHtml(
+        parseId(req.params.id),
+        {
+          publicOrigin: config.feeManagement?.frontendUrl || undefined,
+          printType: req.query.printType ? String(req.query.printType) : undefined,
+          paperSize: req.query.paperSize ? String(req.query.paperSize) : undefined,
+          thermalPaperWidth: req.query.thermalPaperWidth
+            ? String(req.query.thermalPaperWidth)
+            : undefined,
+          copiesPerPage: req.query.copiesPerPage
+            ? Number(req.query.copiesPerPage)
+            : undefined,
+        },
+      );
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.status(200).send(html);
     }),
   );
   router.post(

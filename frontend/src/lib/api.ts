@@ -253,6 +253,38 @@ async function request<T>(
   return res.json() as Promise<T>;
 }
 
+export type ReceiptPrintSelection = {
+  printType: 'NORMAL' | 'THERMAL';
+  paperSize: 'A4' | 'A5';
+  thermalPaperWidth: '80mm' | '58mm';
+  copiesPerPage: 1 | 2;
+};
+
+export type FeePrintSettingsResponse = {
+  defaults: ReceiptPrintSelection;
+  options: {
+    printTypes: Array<{ value: 'NORMAL' | 'THERMAL'; label: string }>;
+    paperSizes: Array<'A4' | 'A5'>;
+    thermalPaperWidths: Array<{ value: '80mm' | '58mm'; label: string }>;
+    copiesPerPage: Array<1 | 2>;
+  };
+};
+
+function buildPrintQuery(selection?: Partial<ReceiptPrintSelection>) {
+  if (!selection) return '';
+  const params = new URLSearchParams();
+  if (selection.printType) params.set('printType', selection.printType);
+  if (selection.paperSize) params.set('paperSize', selection.paperSize);
+  if (selection.thermalPaperWidth) {
+    params.set('thermalPaperWidth', selection.thermalPaperWidth);
+  }
+  if (selection.copiesPerPage) {
+    params.set('copiesPerPage', String(selection.copiesPerPage));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
 export const api = {
   login(email: string, password: string) {
     return request<LoginResponse>('/auth/login', {
@@ -1017,8 +1049,43 @@ export const api = {
     return request<Payment[]>(`/fees/payments${query}`);
   },
 
+  getFeePrintSettings() {
+    return request<FeePrintSettingsResponse>('/fees/print-settings');
+  },
+
   getPayment(id: number) {
     return request<Payment>(`/fees/payments/${id}`);
+  },
+
+  async getPaymentPrintHtml(
+    id: number,
+    selection?: Partial<ReceiptPrintSelection>,
+  ): Promise<string> {
+    const token = getToken();
+    const res = await fetch(
+      `${API_URL}/fees/payments/${id}/print${buildPrintQuery(selection)}`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      },
+    );
+    if (!res.ok) {
+      if (res.status === 401) clearAuth();
+      let message = 'Failed to load printable receipt';
+      try {
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const body = await res.json();
+          if (body?.message) message = body.message;
+        } else {
+          const text = await res.text();
+          if (text?.trim()) message = text.trim();
+        }
+      } catch {
+        // ignore
+      }
+      throw new ApiError(message, res.status);
+    }
+    return res.text();
   },
 
   voidPayment(_paymentId: number, _reason?: string) {
@@ -1094,8 +1161,43 @@ export const api = {
     });
   },
 
+  getStudentPrintSettings() {
+    return request<FeePrintSettingsResponse>('/student/print-settings');
+  },
+
   getStudentPayment(id: number) {
     return request<Payment>(`/student/payments/${id}`);
+  },
+
+  async getStudentPaymentPrintHtml(
+    id: number,
+    selection?: Partial<ReceiptPrintSelection>,
+  ): Promise<string> {
+    const token = getToken();
+    const res = await fetch(
+      `${API_URL}/student/payments/${id}/print${buildPrintQuery(selection)}`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      },
+    );
+    if (!res.ok) {
+      if (res.status === 401) clearAuth();
+      let message = 'Failed to load printable receipt';
+      try {
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const body = await res.json();
+          if (body?.message) message = body.message;
+        } else {
+          const text = await res.text();
+          if (text?.trim()) message = text.trim();
+        }
+      } catch {
+        // ignore
+      }
+      throw new ApiError(message, res.status);
+    }
+    return res.text();
   },
 
   getRazorpayStatus() {

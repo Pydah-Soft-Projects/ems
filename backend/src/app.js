@@ -344,6 +344,45 @@ function createApp(services) {
     }),
   );
 
+  api.get(
+    '/student/print-settings',
+    asyncHandler(async (req, res) => {
+      if (req.user?.role !== 'student' || !req.user.pinNo) {
+        throw AppError.unauthorized('Student access only');
+      }
+      res.json(await services.exam.getFeeManagementPrintSettings());
+    }),
+  );
+
+  api.get(
+    '/student/payments/:id/print',
+    asyncHandler(async (req, res) => {
+      if (req.user?.role !== 'student' || !req.user.pinNo) {
+        throw AppError.unauthorized('Student access only');
+      }
+      const payment = await services.exam.getPayment(
+        parseInt(String(req.params.id), 10),
+      );
+      const roll = payment.feeRecord?.studentRollNumber?.toLowerCase() ?? '';
+      if (roll !== req.user.pinNo.toLowerCase()) {
+        throw AppError.forbidden('Receipt not found for your account');
+      }
+      const html = await services.exam.fetchReceiptPrintHtml(payment.id, {
+        publicOrigin: config.feeManagement?.frontendUrl || undefined,
+        printType: req.query.printType ? String(req.query.printType) : undefined,
+        paperSize: req.query.paperSize ? String(req.query.paperSize) : undefined,
+        thermalPaperWidth: req.query.thermalPaperWidth
+          ? String(req.query.thermalPaperWidth)
+          : undefined,
+        copiesPerPage: req.query.copiesPerPage
+          ? Number(req.query.copiesPerPage)
+          : undefined,
+      });
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.status(200).send(html);
+    }),
+  );
+
   api.use('/regulations', createRegulationsRoutes(services));
   api.use('/revaluations', createRevaluationRoutes(services));
   api.use('/subjects', createSubjectsRoutes(services));

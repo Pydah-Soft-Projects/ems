@@ -1,14 +1,18 @@
 'use client';
 
-import { use, useEffect, useState } from 'react';
+import { use, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { api, ApiError } from '@/lib/api';
+import {
+  api,
+  ApiError,
+  type FeePrintSettingsResponse,
+  type ReceiptPrintSelection,
+} from '@/lib/api';
 import { Payment } from '@/types/fee';
 import { FeeReceipt } from '@/components/fees/FeeReceipt';
+import { PrintTypeModal } from '@/components/fees/PrintTypeModal';
 import { Button } from '@/components/ui/Button';
-import { getStoredUser } from '@/lib/auth';
-import { printA5Receipt } from '@/lib/printA5Receipt';
-import { buildReceiptVerificationUrl } from '@/lib/receiptVerification';
+import { printReceiptFromHtml } from '@/lib/printFeeReceipt';
 
 export default function FeeReceiptPage({
   params,
@@ -19,12 +23,53 @@ export default function FeeReceiptPage({
   const [payment, setPayment] = useState<Payment | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const user = getStoredUser();
+  const [printHtml, setPrintHtml] = useState<string | null>(null);
+  const [printLoading, setPrintLoading] = useState(false);
+  const [printError, setPrintError] = useState('');
+  const [printSettings, setPrintSettings] =
+    useState<FeePrintSettingsResponse | null>(null);
+  const [selectedType, setSelectedType] =
+    useState<ReceiptPrintSelection | null>(null);
+  const [showPrintModal, setShowPrintModal] = useState(false);
+  const [applyingType, setApplyingType] = useState(false);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  const loadPrintHtml = useCallback(
+    async (id: number, selection?: Partial<ReceiptPrintSelection>) => {
+      setPrintLoading(true);
+      setPrintError('');
+      try {
+        const html = await api.getPaymentPrintHtml(id, selection);
+        setPrintHtml(html);
+        return html;
+      } catch (err) {
+        setPrintError(
+          err instanceof ApiError
+            ? err.message
+            : 'Failed to load receipt from Fee Management print service.',
+        );
+        return null;
+      } finally {
+        setPrintLoading(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
+    const id = parseInt(paymentId, 10);
     api
-      .getPayment(parseInt(paymentId, 10))
-      .then(setPayment)
+      .getFeePrintSettings()
+      .then(setPrintSettings)
+      .catch(() => {
+        // Fallback to defaults inside PrintTypeModal
+      });
+    api
+      .getPayment(id)
+      .then((p) => {
+        setPayment(p);
+        setShowPrintModal(true);
+      })
       .catch((err) =>
         setError(
           err instanceof ApiError ? err.message : 'Failed to load receipt.',
@@ -32,6 +77,33 @@ export default function FeeReceiptPage({
       )
       .finally(() => setLoading(false));
   }, [paymentId]);
+
+  const handleConfirmPrintType = async (selection: ReceiptPrintSelection) => {
+    if (!payment || applyingType) return;
+    setApplyingType(true);
+    setSelectedType(selection);
+    try {
+      const html = await loadPrintHtml(payment.id, selection);
+      if (html) {
+        setShowPrintModal(false);
+      }
+    } finally {
+      setApplyingType(false);
+    }
+  };
+
+  const handlePrint = () => {
+    if (!printHtml) {
+      setShowPrintModal(true);
+      return;
+    }
+    if (iframeRef.current?.contentWindow) {
+      iframeRef.current.contentWindow.focus();
+      iframeRef.current.contentWindow.print();
+      return;
+    }
+    printReceiptFromHtml(printHtml);
+  };
 
   if (loading) {
     return <p className="text-sm text-[var(--muted)]">Loading receipt…</p>;
@@ -49,7 +121,6 @@ export default function FeeReceiptPage({
   }
 
   const roll = payment.feeRecord?.studentRollNumber;
-  const collegeName = payment.feeRecord?.exam?.college || undefined;
 
   return (
     <div className="space-y-4">
@@ -75,34 +146,51 @@ export default function FeeReceiptPage({
           ) : null}
           <h1 className="mt-1 text-xl font-bold text-slate-900">Fee receipt</h1>
           <p className="text-sm text-[var(--muted)]">
-            Print = Student copy on top half of A4 (A5 landscape size) ·{' '}
-            {payment.receiptNumber}
+            Synced with Fee Management print settings · {payment.receiptNumber}
           </p>
         </div>
-        <Button
-          type="button"
-          onClick={() =>
-            printA5Receipt(payment, {
-              collegeName,
-              signatoryName:
-                user?.fullName || payment.collectedBy || undefined,
-              verificationUrl: buildReceiptVerificationUrl(payment),
-            })
-          }
-        >
-          Print receipt
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => setShowPrintModal(true)}
+            disabled={printLoading}
+          >
+            Change print type
+          </Button>
+          <Button
+            type="button"
+            onClick={handlePrint}
+            disabled={printLoading || !printHtml}
+          >
+            Print receipt
+          </Button>
+        </div>
       </div>
 
       <div className="overflow-auto rounded-xl border border-[var(--border)] bg-slate-100 p-4">
         <div className="mx-auto w-[210mm] max-w-full">
           <FeeReceipt
-            payment={payment}
-            signatoryName={user?.fullName || payment.collectedBy || undefined}
-            collegeName={collegeName}
+            html={printHtml}
+            loading={printLoading}
+            error={printError}
+            onRetry={() =>
+              void loadPrintHtml(payment.id, selectedType || undefined)
+            }
+            onSelectPrintType={() => setShowPrintModal(true)}
+            iframeRef={iframeRef}
           />
         </div>
       </div>
+
+      <PrintTypeModal
+        open={showPrintModal}
+        onClose={() => setShowPrintModal(false)}
+        settings={printSettings}
+        printing={applyingType}
+        confirmLabel="Show Preview"
+        onConfirm={handleConfirmPrintType}
+      />
     </div>
   );
 }

@@ -3083,6 +3083,178 @@ class ExamService {
     }
 
     /**
+     * Read print type & layout defaults from Fee Management Settings, along with
+     * the available print options defined by Fee Management.
+     */
+    async getFeeManagementPrintSettings() {
+        const defaults = {
+            printType: 'NORMAL',
+            paperSize: 'A4',
+            thermalPaperWidth: '80mm',
+            copiesPerPage: 2,
+        };
+
+        if (this.feeManagement?.isEnabled?.()) {
+            try {
+                const { Settings } = this.feeManagement.getModels();
+                const doc = await Settings.findOne().lean();
+                if (doc) {
+                    if (doc.printType === 'NORMAL' || doc.printType === 'THERMAL') {
+                        defaults.printType = doc.printType;
+                    }
+                    if (doc.paperSize === 'A4' || doc.paperSize === 'A5') {
+                        defaults.paperSize = doc.paperSize;
+                    }
+                    if (doc.thermalPaperWidth === '80mm' || doc.thermalPaperWidth === '58mm') {
+                        defaults.thermalPaperWidth = doc.thermalPaperWidth;
+                    }
+                    const copies = Number(doc.copiesPerPage);
+                    if (copies === 1 || copies === 2) {
+                        defaults.copiesPerPage = copies;
+                    }
+                }
+            } catch (err) {
+                log.warn({ err: err.message }, 'Failed to read Fee Management print settings; using defaults');
+            }
+        }
+
+        return {
+            defaults,
+            options: {
+                printTypes: [
+                    { value: 'NORMAL', label: 'Normal Print (A4 / A5)' },
+                    { value: 'THERMAL', label: 'Thermal Print (Receipt Roll)' },
+                ],
+                paperSizes: ['A4', 'A5'],
+                thermalPaperWidths: [
+                    { value: '80mm', label: '80mm (Standard)' },
+                    { value: '58mm', label: '58mm (Compact)' },
+                ],
+                copiesPerPage: [1, 2],
+            },
+        };
+    }
+
+    /**
+     * Fetch rendered receipt HTML from the Fee Management Portal's print service API
+     * (POST /api/print) so that all print settings configured in Fee Management
+     * (paper size, thermal/normal mode, copies per page, header visibility, etc.)
+     * are applied automatically to EMS receipts.
+     */
+    async fetchReceiptPrintHtml(
+        paymentId,
+        { publicOrigin, printType, paperSize, thermalPaperWidth, copiesPerPage } = {},
+    ) {
+        const payment = await this.getPayment(paymentId);
+        const receiptNumber = String(payment?.receiptNumber || '').trim();
+        if (!receiptNumber) {
+            throw AppError.badRequest('Payment does not have a receipt number.');
+        }
+
+        const feesBaseUrl = String(
+            config.feeManagement?.backendUrl ||
+            process.env.FEES_BACKEND_URL ||
+            'http://localhost:5000',
+        ).replace(/\/+$/, '');
+        const printApiKey = String(
+            config.feeManagement?.printApiKey ||
+            process.env.FEES_PRINT_API_KEY ||
+            process.env.PRINT_API_KEY ||
+            '',
+        ).trim();
+
+        if (!printApiKey) {
+            throw AppError.serviceUnavailable(
+                'Fee Management print API key (FEES_PRINT_API_KEY) is not configured.',
+            );
+        }
+
+        const callFeesPrint = async () => {
+            const data = {
+                receiptNumber,
+                ...(publicOrigin ? { publicOrigin } : {}),
+            };
+            if (printType === 'NORMAL' || printType === 'THERMAL') {
+                data.printType = printType;
+            }
+            if (paperSize === 'A4' || paperSize === 'A5') {
+                data.paperSize = paperSize;
+            }
+            if (thermalPaperWidth === '80mm' || thermalPaperWidth === '58mm') {
+                data.thermalPaperWidth = thermalPaperWidth;
+            }
+            const parsedCopies = Number(copiesPerPage);
+            if (parsedCopies === 1 || parsedCopies === 2) {
+                data.copiesPerPage = parsedCopies;
+            }
+            const payload = {
+                template: 'fee-receipt',
+                data,
+            };
+            return fetch(`${feesBaseUrl}/api/print`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${printApiKey}`,
+                },
+                body: JSON.stringify(payload),
+            });
+        };
+
+        let response;
+        try {
+            response = await callFeesPrint();
+        } catch (err) {
+            log.error(
+                { err: err.message, feesBaseUrl, receiptNumber },
+                'Failed to reach Fee Management print service',
+            );
+            throw new AppError(
+                502,
+                `Unable to connect to Fee Management print service (${err.message}).`,
+            );
+        }
+
+        // If the transaction hasn't been synced to Fee Management yet, sync once and retry.
+        if (response.status === 404 && this.feeManagement?.isEnabled?.() && payment.feeRecordId) {
+            try {
+                await this.syncTransactionsWithFeeManagement({
+                    feeRecordId: payment.feeRecordId,
+                });
+                response = await callFeesPrint();
+            } catch (syncErr) {
+                log.warn(
+                    { err: syncErr.message, paymentId, receiptNumber },
+                    'Auto-sync before receipt print failed',
+                );
+            }
+        }
+
+        if (!response.ok) {
+            let message = `Fee Management print service returned ${response.status}`;
+            try {
+                const ct = response.headers.get('content-type') || '';
+                if (ct.includes('application/json')) {
+                    const body = await response.json();
+                    if (body?.message) message = body.message;
+                } else {
+                    const text = await response.text();
+                    if (text?.trim()) message = text.trim();
+                }
+            } catch {
+                // ignore parse error
+            }
+            const statusCode =
+                response.status === 404 || response.status === 403 || response.status === 400
+                    ? response.status
+                    : 502;
+            throw new AppError(statusCode, message);
+        }
+
+        return await response.text();
+    }
+
+    /**
      * Post exam-fee collection to Fee Management (append-only).
      * Exam-fee payments split into Exam Fee (EXM01) + Late Fee (LTF) lines;
      * UPI convenience-fee companion payments post under Bank Charges (BNKCH).

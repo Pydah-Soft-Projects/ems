@@ -24,7 +24,10 @@ module.exports = () => ({
   feeManagement: {
     mongodbUri: process.env.FEE_MANAGEMENT_MONGODB_URI || '',
     examFeeHeadCode: process.env.FEE_MANAGEMENT_EXAM_FEE_HEAD_CODE || 'EXM01',
-    backendUrl: process.env.FEES_BACKEND_URL || 'http://localhost:5001',
+    backendUrl: process.env.FEES_BACKEND_URL || 'http://localhost:5000',
+    printApiKey:
+      process.env.FEES_PRINT_API_KEY || process.env.PRINT_API_KEY || '',
+    frontendUrl: process.env.FEES_FRONTEND_URL || '',
   },
   examPortalDb: {
     host:
