@@ -606,6 +606,33 @@ class SdmsService {
         student.photoUrl = await this.getStudentPhotoUrl(id);
         return student;
     }
+
+    /**
+     * Resolve a student by numeric ID, PIN / roll number, or admission number.
+     */
+    async resolveStudentByIdentifier(identifier) {
+        const raw = String(identifier ?? '').trim();
+        if (!raw) {
+            throw AppError.badRequest('Student identifier is required');
+        }
+        if (/^\d+$/.test(raw)) {
+            const byId = await this.studentRepo.findOne({
+                where: { id: Number(raw) },
+                select: ['id', 'studentName', 'admissionNumber', 'pinNo'],
+            });
+            if (byId) return this.getStudent(byId.id);
+        }
+        const byPinOrAdm = await this.studentRepo
+            .createQueryBuilder('s')
+            .where('LOWER(s.pinNo) = LOWER(:raw)', { raw })
+            .orWhere('LOWER(s.admissionNumber) = LOWER(:raw)', { raw })
+            .select(['s.id'])
+            .getOne();
+        if (!byPinOrAdm) {
+            throw AppError.notFound(`Student "${raw}" not found`);
+        }
+        return this.getStudent(byPinOrAdm.id);
+    }
     async getStudentPhotoUrl(id) {
         if (this.studentPhotoColumn === undefined) {
             try {

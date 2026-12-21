@@ -21,6 +21,9 @@ module.exports = () => ({
     bootstrapSuperAdminEmail:
       process.env.EMS_BOOTSTRAP_SUPERADMIN_EMAIL || 'ravi@pydahsoft.in',
   },
+  sdmsIntegration: {
+    apiKey: process.env.SDMS_API_KEY || '',
+  },
   feeManagement: {
     mongodbUri: process.env.FEE_MANAGEMENT_MONGODB_URI || '',
     examFeeHeadCode: process.env.FEE_MANAGEMENT_EXAM_FEE_HEAD_CODE || 'EXM01',

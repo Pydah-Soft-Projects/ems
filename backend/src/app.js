@@ -22,6 +22,9 @@ const {
   createResultsRoutes,
 } = require('./exam/exam.routes');
 const { createSdmsRoutes } = require('./sdms/sdms.routes');
+const {
+  createSdmsIntegrationRoutes,
+} = require('./sdms/sdms-integration.routes');
 const { createSettingsRoutes } = require('./settings/settings.routes');
 const {
   createProfessionalsRoutes,
@@ -176,6 +179,8 @@ function createApp(services) {
       );
     }),
   );
+
+  api.use('/sdms-integration', createSdmsIntegrationRoutes(services));
 
   api.get('/health', (_req, res) => res.json({ status: 'ok' }));
 

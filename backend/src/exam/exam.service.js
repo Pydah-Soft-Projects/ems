@@ -3255,6 +3255,549 @@ class ExamService {
     }
 
     /**
+     * Resolve Regulation IDs mapped to a student's batch (and college/course)
+     * via RegulationScope.
+     */
+    async resolveStudentRegulationInfo(student) {
+        const batch = String(student?.batch ?? '').trim();
+        if (!batch) {
+            return { regulationIds: new Set(), regulations: [] };
+        }
+        const scopeRepo = this.examRepo.manager.getRepository('RegulationScope');
+        const scopes = await scopeRepo
+            .createQueryBuilder('scope')
+            .leftJoinAndSelect('scope.regulation', 'regulation')
+            .where('LOWER(TRIM(scope.batch)) = LOWER(:batch)', { batch })
+            .getMany();
+
+        const studentCollege = String(student?.college ?? '').trim().toLowerCase();
+        const studentCourse = String(student?.course ?? '').trim().toLowerCase();
+
+        // Prefer scopes matching college + course + batch; fall back to batch-only if none match
+        const exactScopes = scopes.filter((s) => {
+            const cMatch = !studentCollege || !s.collegeName || s.collegeName.trim().toLowerCase() === studentCollege;
+            const crMatch = !studentCourse || !s.courseName || s.courseName.trim().toLowerCase() === studentCourse;
+            return cMatch && crMatch;
+        });
+        const chosen = exactScopes.length > 0 ? exactScopes : scopes;
+
+        const regulationIds = new Set();
+        const regMap = new Map();
+        for (const s of chosen) {
+            const regId = Number(s.regulationId);
+            if (regId) regulationIds.add(regId);
+            if (s.regulation && !regMap.has(regId)) {
+                regMap.set(regId, {
+                    id: s.regulation.id,
+                    code: s.regulation.code,
+                    name: s.regulation.name,
+                });
+            }
+        }
+        return { regulationIds, regulations: Array.from(regMap.values()) };
+    }
+
+    examMatchesStudentRegulationAndBatch(exam, student, studentRegulationIds) {
+        const studentBatch = String(student?.batch ?? '').trim().toLowerCase();
+        if (!studentBatch) return false;
+
+        // 1. Strict batch check against exam scopes or exam.batch
+        const scopes = this.examScopeRows(exam);
+        const batchMatches = scopes.some((s) => {
+            const sb = String(s.batch ?? '').trim().toLowerCase();
+            return sb && sb === studentBatch;
+        });
+        if (!batchMatches) return false;
+
+        // 2. Strict regulation check if student's batch is mapped to regulation(s)
+        if (studentRegulationIds && studentRegulationIds.size > 0) {
+            if (!studentRegulationIds.has(Number(exam.regulationId))) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Build a complete, SDMS-ready payload of a student's in-scope published exams,
+     * subjects, fee structures, existing fee records, and dynamically calculated
+     * late fees (as of `asOf`).
+     */
+    async getStudentExamsAndFeesForSdms(identifier, { asOf } = {}) {
+        const asOfDate = asOf ? new Date(asOf) : new Date();
+        if (Number.isNaN(asOfDate.getTime())) {
+            throw AppError.badRequest('Invalid asOf date');
+        }
+
+        const student = await this.sdms.resolveStudentByIdentifier(identifier);
+        const roll = this.resolveRoll(student);
+        const { regulationIds, regulations } =
+            await this.resolveStudentRegulationInfo(student);
+
+        // Published external exams matching student's regulation, batch, and scope
+        const publishedExams = await this.examRepo
+            .createQueryBuilder('e')
+            .leftJoinAndSelect('e.scopes', 'scopes')
+            .leftJoinAndSelect('e.lateFeeSlabs', 'lateFeeSlabs')
+            .leftJoinAndSelect('e.regulation', 'regulation')
+            .where('e.status = :status', { status: ExamStatus.PUBLISHED })
+            .andWhere("(e.examCategory IS NULL OR e.examCategory != 'INTERNAL')")
+            .orderBy('e.createdAt', 'DESC')
+            .getMany();
+
+        const todayStr = asOfDate.toISOString().slice(0, 10);
+
+        const inScopeExams = publishedExams.filter((e) => {
+            if (!isExamFeeConnected(e)) return false;
+            if (e.applicationStartDate && todayStr < e.applicationStartDate) return false;
+            if (e.applicationEndDate && todayStr > e.applicationEndDate) return false;
+            return (
+                this.examMatchesStudentRegulationAndBatch(e, student, regulationIds) &&
+                this.studentMatchesExam(e, student)
+            );
+        });
+        const inScopeIds = inScopeExams.map((e) => e.id);
+
+        if (inScopeIds.length > 0) {
+            const subjectRows = await this.examSubjectRepo.find({
+                where: { examId: In(inScopeIds) },
+                relations: ['subject'],
+            });
+            const subjectsByExamId = new Map();
+            for (const es of subjectRows) {
+                if (!subjectsByExamId.has(es.examId)) {
+                    subjectsByExamId.set(es.examId, []);
+                }
+                subjectsByExamId.get(es.examId).push(es);
+            }
+            for (const exam of inScopeExams) {
+                exam.examSubjects = subjectsByExamId.get(exam.id) ?? [];
+            }
+        }
+
+        // Refresh late fees & fetch all fee records for this student
+        const allFeeRecords = await this.listFeeRecords(undefined, roll);
+        const dueClearance = await this.getDueClearanceForStudent(student);
+
+        const appsByExam = new Map();
+        if (inScopeIds.length > 0) {
+            const apps = await this.applicationRepo
+                .createQueryBuilder('a')
+                .leftJoinAndSelect('a.feeRecord', 'fee')
+                .where('a.examId IN (:...ids)', { ids: inScopeIds })
+                .andWhere('LOWER(a.studentRollNumber) = LOWER(:roll)', { roll })
+                .getMany();
+            for (const app of apps) {
+                const list = appsByExam.get(app.examId) ?? [];
+                list.push(app);
+                appsByExam.set(app.examId, list);
+            }
+        }
+
+        const feeRecordsByExam = new Map();
+        for (const fr of allFeeRecords) {
+            const list = feeRecordsByExam.get(fr.examId) ?? [];
+            list.push(fr);
+            feeRecordsByExam.set(fr.examId, list);
+        }
+
+        const exams = await Promise.all(
+            inScopeExams.map(async (exam) => {
+                const allowedTypes = this.eligibleTypesForStudent(exam, student);
+                const apps = appsByExam.get(exam.id) ?? [];
+                const examFeeRecords = feeRecordsByExam.get(exam.id) ?? [];
+                const hasPaidApp = apps.some(
+                    (a) => a.feeRecord?.status === FeeStatus.PAID,
+                );
+                const openTypes = hasPaidApp ? [] : allowedTypes;
+
+                const branchSubjects = this.examSubjectsForBranch(
+                    exam,
+                    student.branch,
+                    student.section,
+                );
+                const supplyStatuses = allowedTypes.includes(ExamType.SUPPLY)
+                    ? await this.supplyResultStatus(exam, roll, branchSubjects)
+                    : new Map();
+
+                const subjects = branchSubjects.map((es) => ({
+                    subjectId: es.subjectId,
+                    code: es.subject?.code ?? String(es.subjectId),
+                    name: es.subject?.name ?? '',
+                    fee: Number(es.fee),
+                    examDate: es.examDate ?? null,
+                    session: es.session ?? null,
+                    startTime: es.startTime ?? null,
+                    endTime: es.endTime ?? null,
+                    durationMinutes: es.durationMinutes ?? null,
+                    supplyStatus: supplyStatuses.get(es.subjectId) ?? null,
+                }));
+
+                const packageFee = this.packageFeeForScope(
+                    exam,
+                    student.branch,
+                    student.section,
+                );
+                const supplyFeeByCount = this.supplyFeeForScope(
+                    exam,
+                    student.branch,
+                );
+                const lateFeeCalc = this.calculateLateFee(exam, asOfDate);
+
+                // Compute estimated base fee for regular / single-type exams or existing fee record
+                const pendingRecord = examFeeRecords.find(
+                    (r) => r.status === FeeStatus.PENDING,
+                );
+                const paidRecord = examFeeRecords.find(
+                    (r) => r.status === FeeStatus.PAID,
+                );
+                let estimatedBaseFee = null;
+                let estimatedBreakdown = [];
+                let startingFromFee = null;
+
+                if (
+                    Array.isArray(supplyFeeByCount) &&
+                    supplyFeeByCount.length > 0 &&
+                    supplyFeeByCount[0] != null &&
+                    !Number.isNaN(Number(supplyFeeByCount[0]))
+                ) {
+                    startingFromFee = Number(supplyFeeByCount[0]);
+                } else if (branchSubjects.length > 0) {
+                    const validFees = branchSubjects
+                        .map((s) => Number(s.fee))
+                        .filter((f) => Number.isFinite(f) && f >= 0);
+                    if (validFees.length > 0) {
+                        startingFromFee = Math.min(...validFees);
+                    }
+                }
+
+                if (pendingRecord) {
+                    estimatedBaseFee = Number(pendingRecord.baseFee);
+                    estimatedBreakdown = pendingRecord.feeBreakdown ?? [];
+                } else if (paidRecord) {
+                    estimatedBaseFee = Number(paidRecord.baseFee);
+                    estimatedBreakdown = paidRecord.feeBreakdown ?? [];
+                } else if (
+                    branchSubjects.length > 0 &&
+                    allowedTypes.includes(ExamType.REGULAR)
+                ) {
+                    const calc = this.calculateFee(
+                        exam,
+                        branchSubjects.map((s) => s.subjectId),
+                        branchSubjects,
+                        {
+                            examType: ExamType.REGULAR,
+                            packageFee,
+                            supplyFeesByCount: supplyFeeByCount,
+                        },
+                    );
+                    estimatedBaseFee = Number(calc.baseFee);
+                    estimatedBreakdown = calc.breakdown;
+                } else if (branchSubjects.length > 0 && allowedTypes.length > 0) {
+                    const fallbackType = allowedTypes[0];
+                    const eligibleSubs =
+                        fallbackType === ExamType.SUPPLY
+                            ? branchSubjects.filter(
+                                  (es) => supplyStatuses.get(es.subjectId)?.eligible ?? true,
+                              )
+                            : branchSubjects;
+                    if (eligibleSubs.length > 0) {
+                        const calc = this.calculateFee(
+                            exam,
+                            eligibleSubs.map((s) => s.subjectId),
+                            branchSubjects,
+                            {
+                                examType: fallbackType,
+                                packageFee,
+                                supplyFeesByCount: supplyFeeByCount,
+                            },
+                        );
+                        estimatedBaseFee = Number(calc.baseFee);
+                        estimatedBreakdown = calc.breakdown;
+                    }
+                }
+
+                const effectiveLateFee = pendingRecord
+                    ? Number(pendingRecord.lateFee)
+                    : paidRecord
+                        ? Number(paidRecord.lateFee)
+                        : Number(lateFeeCalc.lateFee);
+
+                const totalPayable =
+                    estimatedBaseFee != null
+                        ? this.roundMoney(estimatedBaseFee + effectiveLateFee)
+                        : null;
+
+                const latestApp = apps[0] || null;
+
+                return {
+                    id: exam.id,
+                    name: exam.name,
+                    type: exam.type,
+                    allowedTypes,
+                    openTypes,
+                    alreadyApplied: hasPaidApp,
+                    hasPendingApplication: Boolean(pendingRecord || (latestApp && latestApp.feeRecord?.status !== FeeStatus.PAID)),
+                    application: latestApp
+                        ? {
+                              id: latestApp.id,
+                              examType: latestApp.examType,
+                              selectedSubjectIds: latestApp.selectedSubjectIds ?? [],
+                              feeRecordId: latestApp.feeRecordId,
+                              feeStatus: latestApp.feeRecord?.status ?? null,
+                              submittedAt: latestApp.submittedAt,
+                          }
+                        : null,
+                    canApply: Boolean(dueClearance.canApply) && openTypes.length > 0,
+                    college: exam.college,
+                    course: exam.course,
+                    branch: exam.branch,
+                    batch: exam.batch,
+                    regulation: exam.regulation
+                        ? {
+                              id: exam.regulation.id,
+                              code: exam.regulation.code,
+                              name: exam.regulation.name,
+                          }
+                        : null,
+                    yearOfStudy: exam.yearOfStudy,
+                    semester: exam.semester,
+                    applicationStartDate: exam.applicationStartDate,
+                    applicationEndDate: exam.applicationEndDate,
+                    lateFeeStartDate: exam.lateFeeStartDate,
+                    examinationStartDate: exam.examinationStartDate,
+                    examinationEndDate: exam.examinationEndDate,
+                    instructions: exam.instructions ?? null,
+                    subjects,
+                    feeSummary: {
+                        packageFee,
+                        supplyFeeByCount,
+                        startingFromFee,
+                        baseFee: estimatedBaseFee,
+                        breakdown: estimatedBreakdown,
+                        lateFee: effectiveLateFee,
+                        totalPayable,
+                        lateFeeDetails: {
+                            daysLate: lateFeeCalc.daysLate,
+                            beyondLastSlab: lateFeeCalc.beyondLastSlab,
+                            matchedSlab: lateFeeCalc.matchedSlab
+                                ? {
+                                      fromDate: lateFeeCalc.matchedSlab.fromDate,
+                                      toDate: lateFeeCalc.matchedSlab.toDate,
+                                      amount: Number(
+                                          lateFeeCalc.matchedSlab.amount,
+                                      ),
+                                  }
+                                : null,
+                            slabs: (exam.lateFeeSlabs ?? []).map((s) => ({
+                                fromDate: s.fromDate,
+                                toDate: s.toDate,
+                                amount: Number(s.amount),
+                            })),
+                        },
+                    },
+                    feeRecords: examFeeRecords.map((fr) => ({
+                        id: fr.id,
+                        feeType: fr.feeType,
+                        status: fr.status,
+                        baseFee: Number(fr.baseFee),
+                        lateFee: Number(fr.lateFee),
+                        totalAmount: Number(fr.totalAmount),
+                        paidAt: fr.paidAt ?? null,
+                        feeBreakdown: fr.feeBreakdown ?? [],
+                    })),
+                };
+            }),
+        );
+
+        const formattedFeeRecords = allFeeRecords.map((fr) => ({
+            id: fr.id,
+            examId: fr.examId,
+            examName: fr.exam?.name ?? null,
+            feeType: fr.feeType,
+            status: fr.status,
+            baseFee: Number(fr.baseFee),
+            lateFee: Number(fr.lateFee),
+            totalAmount: Number(fr.totalAmount),
+            paidAt: fr.paidAt ?? null,
+            feeBreakdown: fr.feeBreakdown ?? [],
+            payments: (fr.payments ?? []).map((p) => ({
+                id: p.id,
+                receiptNumber: p.receiptNumber,
+                amountPaid: Number(p.amountPaid),
+                paymentMode: p.paymentMode,
+                paymentMethod: p.paymentMethod,
+                status: p.status,
+                paidAt: p.paidAt,
+            })),
+        }));
+
+        const pendingRecords = formattedFeeRecords.filter(
+            (r) => r.status === FeeStatus.PENDING,
+        );
+        const paidRecords = formattedFeeRecords.filter(
+            (r) => r.status === FeeStatus.PAID,
+        );
+
+        return {
+            asOf: asOfDate.toISOString(),
+            student: {
+                id: student.id,
+                studentName: student.studentName,
+                admissionNumber: student.admissionNumber,
+                pinNo: student.pinNo,
+                college: student.college,
+                course: student.course,
+                branch: student.branch,
+                batch: student.batch,
+                regulations,
+                section: student.section ?? null,
+                currentYear: student.currentYear ?? null,
+                currentSemester: student.currentSemester ?? null,
+            },
+            dueClearance,
+            summary: {
+                examCount: exams.length,
+                pendingCount: pendingRecords.length,
+                paidCount: paidRecords.length,
+                totalPendingAmount: this.roundMoney(
+                    pendingRecords.reduce((s, r) => s + r.totalAmount, 0),
+                ),
+                totalPaidAmount: this.roundMoney(
+                    paidRecords.reduce((s, r) => s + r.totalAmount, 0),
+                ),
+            },
+            exams,
+            feeRecords: formattedFeeRecords,
+        };
+    }
+
+    /**
+     * Dynamically calculate exam fee + late fee for a specific student, exam,
+     * and optional subjectIds/examType selection (useful for supply exams).
+     */
+    async getStudentExamFeePreviewForSdms(
+        identifier,
+        examId,
+        { subjectIds, examType, asOf } = {},
+    ) {
+        const asOfDate = asOf ? new Date(asOf) : new Date();
+        if (Number.isNaN(asOfDate.getTime())) {
+            throw AppError.badRequest('Invalid asOf date');
+        }
+
+        const student = await this.sdms.resolveStudentByIdentifier(identifier);
+        const exam = await this.findOne(examId);
+        if (exam.status !== ExamStatus.PUBLISHED) {
+            throw AppError.badRequest('Examination is not published');
+        }
+        if (!this.studentMatchesExam(exam, student)) {
+            throw AppError.forbidden('Student is not in the scope of this examination');
+        }
+
+        const branchSubjects = this.examSubjectsForBranch(
+            exam,
+            student.branch,
+            student.section,
+        );
+        const allowedTypes = this.eligibleTypesForStudent(exam, student);
+        const resolvedType =
+            examType && allowedTypes.includes(examType)
+                ? examType
+                : allowedTypes[0] ?? exam.type ?? ExamType.REGULAR;
+
+        const selectedIds =
+            Array.isArray(subjectIds) && subjectIds.length > 0
+                ? subjectIds.map((n) => Number(n)).filter(Boolean)
+                : branchSubjects.map((s) => s.subjectId);
+
+        const packageFee = this.packageFeeForScope(
+            exam,
+            student.branch,
+            student.section,
+        );
+        const supplyFeesByCount = this.supplyFeeForScope(exam, student.branch);
+
+        const { breakdown, baseFee } = this.calculateFee(
+            exam,
+            selectedIds,
+            branchSubjects,
+            {
+                examType: resolvedType,
+                packageFee,
+                supplyFeesByCount,
+            },
+        );
+        const lateFeeCalc = this.calculateLateFee(exam, asOfDate);
+        const lateFee = Number(lateFeeCalc.lateFee);
+
+        return {
+            asOf: asOfDate.toISOString(),
+            examId: exam.id,
+            examName: exam.name,
+            examType: resolvedType,
+            selectedSubjectIds: selectedIds,
+            baseFee: Number(baseFee),
+            lateFee,
+            totalPayable: this.roundMoney(Number(baseFee) + lateFee),
+            breakdown,
+            lateFeeDetails: {
+                daysLate: lateFeeCalc.daysLate,
+                beyondLastSlab: lateFeeCalc.beyondLastSlab,
+                matchedSlab: lateFeeCalc.matchedSlab
+                    ? {
+                          fromDate: lateFeeCalc.matchedSlab.fromDate,
+                          toDate: lateFeeCalc.matchedSlab.toDate,
+                          amount: Number(lateFeeCalc.matchedSlab.amount),
+                      }
+                    : null,
+            },
+        };
+    }
+
+    /**
+     * Submit or update an exam application for a student from SDMS.
+     */
+    async applyForExamFromSdms(
+        identifier,
+        examId,
+        { examType, selectedSubjectIds, declarationAccepted, consentAccepted } = {},
+    ) {
+        const student = await this.sdms.resolveStudentByIdentifier(identifier);
+        const result = await this.createStudentApplication(examId, student.id, {
+            examType,
+            selectedSubjectIds,
+            declarationAccepted: declarationAccepted !== false,
+            consentAccepted: consentAccepted !== false,
+        });
+        let feeRecord = result?.feeRecord || null;
+        if (feeRecord && feeRecord.status !== FeeStatus.PAID) {
+            try {
+                feeRecord = await this.refreshLateFee(feeRecord);
+            } catch {
+                // ignore late fee refresh error
+            }
+        }
+        return {
+            success: true,
+            application: result?.application || null,
+            feeRecord: feeRecord
+                ? {
+                      id: feeRecord.id,
+                      examId: feeRecord.examId,
+                      examType: feeRecord.examType,
+                      status: feeRecord.status,
+                      baseFee: Number(feeRecord.baseFee),
+                      lateFee: Number(feeRecord.lateFee),
+                      totalAmount: Number(feeRecord.totalAmount),
+                      feeBreakdown: feeRecord.feeBreakdown ?? [],
+                  }
+                : null,
+        };
+    }
+
+    /**
      * Post exam-fee collection to Fee Management (append-only).
      * Exam-fee payments split into Exam Fee (EXM01) + Late Fee (LTF) lines;
      * UPI convenience-fee companion payments post under Bank Charges (BNKCH).
