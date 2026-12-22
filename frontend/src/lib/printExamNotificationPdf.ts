@@ -940,18 +940,18 @@ export function downloadFeeNotificationPdf(options: FeeNotificationPdfOptions) {
   const titleLine = `${yearRoman} ${courseUpper} ${semRoman} SEMESTER (${regCode} REGULATION) ${typesText} EXAMINATIONS`;
   doc.text(titleLine, pageWidth / 2, y, { align: 'center' });
 
-  y += 13;
+  y += 15;
   if (exam.name && exam.name.toUpperCase() !== titleLine.toUpperCase()) {
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
+    doc.setFontSize(9);
     doc.setTextColor(71, 85, 105);
     doc.text(`[ ${exam.name} ]`, pageWidth / 2, y, { align: 'center' });
-    y += 14;
+    y += 18;
   }
 
   // Circular Opening Statement
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(9);
   doc.setTextColor(51, 65, 85);
   const introText =
     `All students appearing for the above mentioned ${courseUpper} examination are hereby informed that the ` +
@@ -960,20 +960,20 @@ export function downloadFeeNotificationPdf(options: FeeNotificationPdfOptions) {
   const wrappedIntro = doc.splitTextToSize(introText, contentWidth);
   wrappedIntro.forEach((line: string) => {
     doc.text(line, xStart, y);
-    y += 11;
+    y += 13;
   });
-  y += 6;
+  y += 12;
 
   // TABLE 1: Registration Schedule & Late Fee Slabs
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
+  doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
   doc.text('1. FEE PAYMENT SCHEDULE & IMPORTANT CUTOFF DATES', xStart, y);
-  y += 6;
+  y += 8;
 
   const schedCol1W = 335;
   const schedCol2W = contentWidth - schedCol1W;
-  const schedRowH = 20;
+  const schedRowH = 24;
 
   // Header
   doc.setFillColor(248, 250, 252);
@@ -983,10 +983,10 @@ export function downloadFeeNotificationPdf(options: FeeNotificationPdfOptions) {
   doc.rect(xStart, y, contentWidth, schedRowH, 'S');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
+  doc.setFontSize(8.5);
   doc.setTextColor(0, 0, 0);
-  doc.text('FEE REGISTRATION STAGE / SLAB', xStart + 10, y + 13);
-  doc.text('LAST DATE / PERIOD', xStart + schedCol1W + schedCol2W / 2, y + 13, {
+  doc.text('FEE REGISTRATION STAGE / SLAB', xStart + 10, y + 15);
+  doc.text('LAST DATE / PERIOD', xStart + schedCol1W + schedCol2W / 2, y + 15, {
     align: 'center',
   });
   y += schedRowH;
@@ -1050,28 +1050,28 @@ export function downloadFeeNotificationPdf(options: FeeNotificationPdfOptions) {
     doc.rect(xStart, y, contentWidth, schedRowH, 'S');
 
     doc.setFont('helvetica', r.isBold ? 'bold' : 'normal');
-    doc.setFontSize(8);
+    doc.setFontSize(8.5);
     doc.setTextColor(0, 0, 0);
-    doc.text(r.label, xStart + 10, y + 13);
-    doc.text(r.dateText, xStart + schedCol1W + schedCol2W / 2, y + 13, {
+    doc.text(r.label, xStart + 10, y + 15);
+    doc.text(r.dateText, xStart + schedCol1W + schedCol2W / 2, y + 15, {
       align: 'center',
     });
 
     y += schedRowH;
   });
 
-  y += 12;
+  y += 18;
 
   // TABLE 2: Examination Fee Structure
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
+  doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
   doc.text('2. EXAMINATION FEE PARTICULARS', xStart, y);
-  y += 6;
+  y += 8;
 
   const feeCol1W = 355;
   const feeCol2W = contentWidth - feeCol1W;
-  const feeRowH = 20;
+  const feeRowH = 24;
 
   // Header
   doc.setFillColor(248, 250, 252);
@@ -1079,21 +1079,39 @@ export function downloadFeeNotificationPdf(options: FeeNotificationPdfOptions) {
   doc.rect(xStart, y, contentWidth, feeRowH, 'S');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
+  doc.setFontSize(8.5);
   doc.setTextColor(0, 0, 0);
-  doc.text('PARTICULARS / SUBJECT ELIGIBILITY', xStart + 10, y + 13);
-  doc.text('AMOUNT (Rs.)', xStart + feeCol1W + feeCol2W - 14, y + 13, { align: 'right' });
+  doc.text('PARTICULARS / SUBJECT ELIGIBILITY', xStart + 10, y + 15);
+  doc.text('AMOUNT (Rs.)', xStart + feeCol1W + feeCol2W - 14, y + 15, { align: 'right' });
   y += feeRowH;
 
   const feeRows: Array<{ label: string; amount: string; isBold?: boolean }> = [];
 
-  // Whole Exam (Package) Fee
-  if (exam.packageFee !== null && exam.packageFee !== undefined) {
+  // Whole Exam (Package) Fee — check exam.packageFee first, then per-branch packageFees
+  const resolvedPackageFee =
+    exam.packageFee !== null && exam.packageFee !== undefined
+      ? Number(exam.packageFee)
+      : exam.packageFees && exam.packageFees.length > 0
+        ? Number(exam.packageFees[0].amount)
+        : null;
+
+  if (resolvedPackageFee !== null && !Number.isNaN(resolvedPackageFee)) {
     feeRows.push({
       label: 'FOR WHOLE EXAMINATION (ALL SUBJECTS / REGULAR)',
-      amount: `Rs. ${Number(exam.packageFee).toLocaleString('en-IN')}/-`,
+      amount: `Rs. ${resolvedPackageFee.toLocaleString('en-IN')}/-`,
       isBold: true,
     });
+  } else if (exam.supplyFeeByCount && exam.supplyFeeByCount.length > 0) {
+    const maxSupplyFee = Math.max(
+      ...exam.supplyFeeByCount.map((n) => Number(n) || 0),
+    );
+    if (maxSupplyFee > 0) {
+      feeRows.push({
+        label: 'FOR WHOLE EXAMINATION (ALL SUBJECTS / REGULAR)',
+        amount: `Rs. ${maxSupplyFee.toLocaleString('en-IN')}/-`,
+        isBold: true,
+      });
+    }
   } else {
     feeRows.push({
       label: 'FOR WHOLE EXAMINATION (ALL SUBJECTS / REGULAR)',
@@ -1102,32 +1120,47 @@ export function downloadFeeNotificationPdf(options: FeeNotificationPdfOptions) {
     });
   }
 
-  // Supplementary Fees
+  // Supplementary Fees — include all configured tiers, collapsing trailing identical tiers into "N AND ABOVE"
   if (exam.supplyFeeByCount && exam.supplyFeeByCount.length > 0) {
-    const counts = exam.supplyFeeByCount;
-    if (counts[0]) {
-      feeRows.push({
-        label: 'FOR ONE SUBJECT (THEORY / PRACTICAL)',
-        amount: `Rs. ${Number(counts[0]).toLocaleString('en-IN')}/-`,
-      });
+    const counts = exam.supplyFeeByCount.map((n) => Number(n));
+    const numberWords = [
+      'ONE',
+      'TWO',
+      'THREE',
+      'FOUR',
+      'FIVE',
+      'SIX',
+      'SEVEN',
+      'EIGHT',
+      'NINE',
+      'TEN',
+      'ELEVEN',
+      'TWELVE',
+    ];
+
+    // Find the first index of the trailing constant block (e.g. [900, 900, 900, 1200, 1850, 1850...] -> index 4)
+    const lastVal = counts[counts.length - 1];
+    let trailingStart = counts.length - 1;
+    while (trailingStart > 0 && counts[trailingStart - 1] === lastVal) {
+      trailingStart -= 1;
     }
-    if (counts[1]) {
+    // Keep at least 1..trailingStart individually, and collapse trailingStart..(len-1) if trailingStart >= 3 or len > 4
+    const collapseIndex =
+      counts.length > 4 && trailingStart < counts.length - 1
+        ? Math.max(trailingStart, 3)
+        : counts.length - 1;
+
+    for (let i = 0; i <= collapseIndex; i += 1) {
+      const amt = counts[i];
+      if (!amt && amt !== 0) continue;
+      const word = numberWords[i] || String(i + 1);
+      const isLastCollapsed = i === collapseIndex && i >= 3;
       feeRows.push({
-        label: 'FOR TWO SUBJECTS (THEORY / PRACTICAL)',
-        amount: `Rs. ${Number(counts[1]).toLocaleString('en-IN')}/-`,
-      });
-    }
-    if (counts[2]) {
-      feeRows.push({
-        label: 'FOR THREE SUBJECTS (THEORY / PRACTICAL)',
-        amount: `Rs. ${Number(counts[2]).toLocaleString('en-IN')}/-`,
-      });
-    }
-    if (counts[3]) {
-      feeRows.push({
-        label: 'FOR FOUR AND ABOVE SUBJECTS',
-        amount: `Rs. ${Number(counts[3]).toLocaleString('en-IN')}/-`,
-        isBold: true,
+        label: isLastCollapsed
+          ? `FOR ${word} AND ABOVE SUBJECTS`
+          : `FOR ${word} SUBJECT${i === 0 ? '' : 'S'} (THEORY / PRACTICAL)`,
+        amount: `Rs. ${amt.toLocaleString('en-IN')}/-`,
+        isBold: isLastCollapsed,
       });
     }
   } else {
@@ -1166,22 +1199,22 @@ export function downloadFeeNotificationPdf(options: FeeNotificationPdfOptions) {
     doc.rect(xStart, y, contentWidth, feeRowH, 'S');
 
     doc.setFont('helvetica', r.isBold ? 'bold' : 'normal');
-    doc.setFontSize(8);
+    doc.setFontSize(8.5);
     doc.setTextColor(0, 0, 0);
-    doc.text(r.label, xStart + 10, y + 13);
-    doc.text(r.amount, xStart + feeCol1W + feeCol2W - 14, y + 13, { align: 'right' });
+    doc.text(r.label, xStart + 10, y + 15);
+    doc.text(r.amount, xStart + feeCol1W + feeCol2W - 14, y + 15, { align: 'right' });
 
     y += feeRowH;
   });
 
-  y += 12;
+  y += 18;
 
   // Instructions
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
+  doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
   doc.text('3. IMPORTANT INSTRUCTIONS FOR CANDIDATES', xStart, y);
-  y += 8;
+  y += 12;
 
   const defaultInstructions = [
     'Registration and fee payment must be completed strictly within the stipulated timeline through the official Examination Management Portal (EMS) or College Counter.',
@@ -1196,7 +1229,7 @@ export function downloadFeeNotificationPdf(options: FeeNotificationPdfOptions) {
     : defaultInstructions;
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
+  doc.setFontSize(8.5);
   doc.setTextColor(51, 65, 85);
 
   instructionList.forEach((inst, idx) => {
@@ -1205,42 +1238,43 @@ export function downloadFeeNotificationPdf(options: FeeNotificationPdfOptions) {
     doc.text(bullet, xStart + 4, y);
     wrapped.forEach((line: string) => {
       doc.text(line, xStart + 18, y);
-      y += 9.5;
+      y += 12;
     });
-    y += 2;
+    y += 4;
   });
 
-  y += 18;
-
-  // Signatures
-  if (y + 50 > pageHeight - 20) {
+  // Signatures & Copy To — use remaining lower page space evenly
+  const footerHeight = 90;
+  if (y + footerHeight + 24 > pageHeight - 20) {
     doc.addPage();
-    y = margin + 20;
+    y = margin + 30;
+  } else {
+    y = Math.max(y + 28, pageHeight - margin - footerHeight);
   }
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
+  doc.setFontSize(9);
   doc.setTextColor(0, 0, 0);
 
   doc.text('CONTROLLER OF EXAMINATIONS', xStart + 80, y, { align: 'center' });
   doc.text('PRINCIPAL', xEnd - 60, y, { align: 'center' });
 
-  y += 26;
+  y += 30;
 
   // Copy To Distribution List
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
+  doc.setFontSize(8);
   doc.text('Copy to:', xStart, y);
-  y += 8;
+  y += 11;
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7);
+  doc.setFontSize(7.5);
   doc.text('1. Notice Boards (All Departments & Examination Cell)', xStart + 10, y);
-  y += 7.5;
+  y += 10;
   doc.text('2. All Heads of Departments (for student circulation)', xStart + 10, y);
-  y += 7.5;
+  y += 10;
   doc.text('3. Administrative Office & Accounts Section', xStart + 10, y);
-  y += 7.5;
+  y += 10;
   doc.text('4. Master Examination File', xStart + 10, y);
 
   // Document metadata
