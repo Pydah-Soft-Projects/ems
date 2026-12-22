@@ -1,4 +1,45 @@
 import jsPDF from 'jspdf';
+
+function openPdfPrintDialog(doc: jsPDF, fallbackFilename: string) {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    doc.save(fallbackFilename);
+    return;
+  }
+  try {
+    doc.autoPrint();
+    const blob = doc.output('blob');
+    const blobUrl = URL.createObjectURL(blob);
+
+    const existing = document.getElementById('ems-pdf-print-frame');
+    if (existing) existing.remove();
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'ems-pdf-print-frame';
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.src = blobUrl;
+
+    iframe.onload = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        window.open(blobUrl, '_blank');
+      }
+      setTimeout(() => {
+        URL.revokeObjectURL(blobUrl);
+      }, 60_000);
+    };
+
+    document.body.appendChild(iframe);
+  } catch {
+    doc.save(fallbackFilename);
+  }
+}
 import { Exam, ExamSubject } from '@/types/exam';
 import { Regulation } from '@/types/regulation';
 
@@ -561,36 +602,59 @@ export function downloadTimetableNotificationPdf(options: TimetableNotificationP
     }
   } else {
     // MATRIX TIMETABLE
-    drawGridHeader(y);
-    y += totalHeaderH;
-
-    // Render Each Branch Row
-    branches.forEach((branchName) => {
+    // Pre-calculate heights for every branch row so we can distribute extra page space evenly
+    const branchPlans = branches.map((branchName) => {
       const branchDisplay = formatBranchTitle(branchName);
       const branchLines = branchDisplay.split('\n');
-
-      // Pre-calculate heights required for each cell
       const cellSubjectsList: ExamSubject[][] = [];
-      let maxRequiredHeight = branchLines.length * 11 + 16;
+      let maxRequiredHeight = branchLines.length * 11 + 24;
 
       distinctDateStrings.forEach((dateStr) => {
         const matchingSubjects = getSubjectsForCell(branchName, dateStr);
         cellSubjectsList.push(matchingSubjects);
 
-        let cellH = 12;
-        matchingSubjects.forEach((s) => {
-          const sName = s.subject?.name || '';
-          doc.setFontSize(7.5);
-          const wrapped = doc.splitTextToSize(sName, dateColWidth - 12);
-          cellH += wrapped.length * 9 + 14; // name lines + code line + gap
-        });
-
-        if (cellH > maxRequiredHeight) {
-          maxRequiredHeight = cellH;
+        if (matchingSubjects.length > 0) {
+          let cellH = 24; // 12pt top + 12pt bottom padding
+          matchingSubjects.forEach((s, sIdx) => {
+            const sName = s.subject?.name || '';
+            const hasCode = Boolean(s.subject?.code);
+            doc.setFontSize(7.5);
+            const wrapped = doc.splitTextToSize(sName, dateColWidth - 14);
+            cellH += wrapped.length * 9.5 + (hasCode ? 10 : 0);
+            if (sIdx < matchingSubjects.length - 1) {
+              cellH += 7;
+            }
+          });
+          if (cellH > maxRequiredHeight) {
+            maxRequiredHeight = cellH;
+          }
         }
       });
 
-      const rowH = Math.max(48, Math.round(maxRequiredHeight));
+      return {
+        branchName,
+        branchLines,
+        cellSubjectsList,
+        baseRowH: Math.max(56, Math.round(maxRequiredHeight)),
+      };
+    });
+
+    const footerReserve = 96;
+    const availableSinglePageTableH =
+      pageHeight - margin - footerReserve - (y + totalHeaderH);
+    const totalBaseTableH = branchPlans.reduce((sum, p) => sum + p.baseRowH, 0);
+    const extraPerRow =
+      branchPlans.length > 0 && totalBaseTableH < availableSinglePageTableH
+        ? Math.floor((availableSinglePageTableH - totalBaseTableH) / branchPlans.length)
+        : 0;
+
+    drawGridHeader(y);
+    y += totalHeaderH;
+
+    // Render Each Branch Row
+    branchPlans.forEach((plan) => {
+      const { branchLines, cellSubjectsList, baseRowH } = plan;
+      const rowH = baseRowH + extraPerRow;
 
       // Page break check: if row overflows, start a new page with proper header
       if (y + rowH > pageHeight - 45) {
@@ -617,13 +681,13 @@ export function downloadTimetableNotificationPdf(options: TimetableNotificationP
       // Col 0: Branch cell (Stroke only)
       doc.rect(xStart, y, branchColWidth, rowH, 'S');
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
+      doc.setFontSize(8.5);
       doc.setTextColor(0, 0, 0);
 
-      const branchTextTotalH = branchLines.length * 10;
-      const branchStartY = y + (rowH - branchTextTotalH) / 2 + 7.5;
+      const branchTextTotalH = branchLines.length * 10.5;
+      const branchStartY = y + (rowH - branchTextTotalH) / 2 + 8;
       branchLines.forEach((line, lIdx) => {
-        doc.text(line, xStart + branchColWidth / 2, branchStartY + lIdx * 10, {
+        doc.text(line, xStart + branchColWidth / 2, branchStartY + lIdx * 10.5, {
           align: 'center',
         });
       });
@@ -640,37 +704,42 @@ export function downloadTimetableNotificationPdf(options: TimetableNotificationP
           doc.setTextColor(100, 116, 139);
           doc.text('—', cellX + dateColWidth / 2, y + rowH / 2 + 3, { align: 'center' });
         } else {
-          // Calculate total subject content height for vertical centering
+          // Calculate total subject content height for even vertical centering
           let totalSubjectsH = 0;
-          const subjectBlocks = subjectsInCell.map((subj) => {
+          const subjectBlocks = subjectsInCell.map((subj, sIdx) => {
             const name = subj.subject?.name || '';
             const code = subj.subject?.code ? `(${subj.subject.code})` : '';
             doc.setFontSize(7.5);
             const wrappedName = doc.splitTextToSize(name, dateColWidth - 14);
-            const blockH = wrappedName.length * 9 + (code ? 10 : 0);
-            totalSubjectsH += blockH + 6;
-            return { wrappedName, code, blockH };
+            const blockH = wrappedName.length * 9.5 + (code ? 10 : 0);
+            totalSubjectsH += blockH + (sIdx < subjectsInCell.length - 1 ? 7 : 0);
+            return { wrappedName, code };
           });
 
-          let currY = Math.max(y + 8, y + (rowH - totalSubjectsH) / 2 + 8);
+          // Baseline of first line, vertically centered inside rowH with at least 12pt top/bottom margin
+          let currY = Math.max(y + 13, y + (rowH - totalSubjectsH) / 2 + 7);
 
-          subjectBlocks.forEach(({ wrappedName, code }) => {
+          subjectBlocks.forEach(({ wrappedName, code }, sIdx) => {
             doc.setFont('helvetica', 'normal');
             doc.setFontSize(7.5);
             doc.setTextColor(0, 0, 0);
 
             wrappedName.forEach((line: string) => {
-              if (currY < y + rowH - 4) {
+              if (currY <= y + rowH - 6) {
                 doc.text(line, cellX + dateColWidth / 2, currY, { align: 'center' });
-                currY += 9;
+                currY += 9.5;
               }
             });
 
-            if (code && currY < y + rowH - 2) {
+            if (code && currY <= y + rowH - 5) {
               doc.setFont('helvetica', 'bold');
               doc.setFontSize(7.5);
               doc.text(code, cellX + dateColWidth / 2, currY, { align: 'center' });
-              currY += 12;
+              currY += 10;
+            }
+
+            if (sIdx < subjectBlocks.length - 1) {
+              currY += 7;
             }
           });
         }
@@ -680,18 +749,18 @@ export function downloadTimetableNotificationPdf(options: TimetableNotificationP
     });
   }
 
-  // Footer Notes & Signatures
-  if (y + 75 > pageHeight - 20) {
+  // Footer Notes & Signatures — anchor cleanly toward bottom of page
+  if (y + 82 > pageHeight - margin) {
     doc.addPage();
     y = margin;
   }
 
-  y += 14;
+  y = Math.max(y + 16, pageHeight - margin - 76);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
   doc.setTextColor(0, 0, 0);
   doc.text('NOTE:', xStart, y);
-  y += 11;
+  y += 12;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
@@ -700,19 +769,19 @@ export function downloadTimetableNotificationPdf(options: TimetableNotificationP
     xStart + 10,
     y,
   );
-  y += 11;
+  y += 12;
   doc.text(
     'ii)  EVEN IF GOVERNMENT DECLARES HOLIDAY ON ANY OF THE ABOVE DATES, THE EXAMINATIONS SHALL BE CONDUCTED AS SCHEDULED.',
     xStart + 10,
     y,
   );
-  y += 11;
+  y += 12;
   doc.text(
     'iii) THE PRINCIPALS / HODs ARE REQUESTED TO INFORM THE STUDENTS THAT ANY MOBILE PHONES AND PROGRAMMABLE CALCULATORS ARE NOT PERMITTED.',
     xStart + 10,
     y,
   );
-  y += 24;
+  y += 26;
 
   // Signatures on right
   const dateFormatted = new Date().toLocaleDateString('en-IN', {
@@ -727,7 +796,7 @@ export function downloadTimetableNotificationPdf(options: TimetableNotificationP
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.text('CONTROLLER OF EXAMINATIONS', xEnd - 150, y + 8, { align: 'center' });
+  doc.text('CONTROLLER OF EXAMINATIONS', pageWidth / 2, y + 8, { align: 'center' });
   doc.text('PRINCIPAL', xEnd - 20, y + 8, { align: 'right' });
 
   // Document metadata
@@ -736,9 +805,9 @@ export function downloadTimetableNotificationPdf(options: TimetableNotificationP
     author: collegeName,
   });
 
-  // Save / trigger download
+  // Open system default print dialog
   const safeFilename = `${exam.name.replace(/[^a-zA-Z0-9_-]/g, '_')}_Timetable.pdf`;
-  doc.save(safeFilename);
+  openPdfPrintDialog(doc, safeFilename);
 }
 
 /**
@@ -1181,5 +1250,5 @@ export function downloadFeeNotificationPdf(options: FeeNotificationPdfOptions) {
   });
 
   const safeFilename = `${exam.name.replace(/[^a-zA-Z0-9_-]/g, '_')}_Fee_Notification.pdf`;
-  doc.save(safeFilename);
+  openPdfPrintDialog(doc, safeFilename);
 }

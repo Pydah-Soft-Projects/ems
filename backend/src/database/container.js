@@ -7,6 +7,9 @@ const { RegulationsService } = require('../regulations/regulations.service');
 const { SubjectsService } = require('../subjects/subjects.service');
 const { ExamService } = require('../exam/exam.service');
 const { RevaluationService } = require('../revaluation/revaluation.service');
+const { SeatingService } = require('../seating/seating.service');
+const { SeatingRoom } = require('../seating/schemas/seating-room.schema');
+const { SeatingPlan } = require('../seating/schemas/seating-plan.schema');
 const { createSdmsService } = require('../sdms/sdms.service');
 const { Regulation } = require('../regulations/schemas/regulation.schema');
 const { RegulationScope } = require('../regulations/schemas/regulation-scope.schema');
@@ -239,6 +242,11 @@ function createServices(dataSource, studentDataSource) {
     professionals,
   );
 
+  const seating = new SeatingService(
+    dataSource.getRepository(SeatingRoom),
+    dataSource.getRepository(SeatingPlan),
+  );
+
   // Ensure system Super Admin role exists on startup
   users.ensureSystemRole().catch(() => undefined);
 
@@ -262,6 +270,7 @@ function createServices(dataSource, studentDataSource) {
     regulationInternalSettings,
     professionals,
     remuneration,
+    seating,
   };
 }
 

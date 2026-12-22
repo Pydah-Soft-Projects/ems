@@ -12,6 +12,8 @@ import {
   ClipboardList,
   GraduationCap,
   Calendar,
+  CalendarDays,
+  ClipboardCheck,
   RefreshCw,
   Award,
   Upload,
@@ -35,6 +37,8 @@ import {
   Wallet,
   Trophy,
   FileSpreadsheet,
+  LayoutGrid,
+  ListOrdered,
   LogOut,
   type LucideIcon,
 } from 'lucide-react';
@@ -70,6 +74,10 @@ const iconMap: Record<string, LucideIcon> = {
   'due-management': Clock,
   reports: PieChart,
   'payment-reports': PieChart,
+  'seating-rooms': LayoutGrid,
+  'seating-mapping': ListOrdered,
+  'seating-saved': CalendarDays,
+  'seating-d-form': ClipboardCheck,
   users: Users,
 };
 
@@ -79,6 +87,7 @@ const groupIconMap: Record<string, LucideIcon> = {
   internals: ClipboardList,
   externals: GraduationCap,
   examinations: FileSpreadsheet,
+  'seating-plan': LayoutGrid,
   results: Trophy,
   finance: Wallet,
   administration: ShieldCheck,

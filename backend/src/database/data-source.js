@@ -66,6 +66,8 @@ const {
 } = require('../revaluation/schemas/revaluation-notification.schema');
 const { StudentMark } = require('../exam/schemas/student-mark.schema');
 const { InternalMarksLock } = require('../exam/schemas/internal-marks-lock.schema');
+const { SeatingRoom } = require('../seating/schemas/seating-room.schema');
+const { SeatingPlan } = require('../seating/schemas/seating-plan.schema');
 
 const entities = [
   Regulation,
@@ -100,6 +102,8 @@ const entities = [
   FeeHead,
   RevaluationNotification,
   RevaluationApplication,
+  SeatingRoom,
+  SeatingPlan,
 ];
 
 function createExamPortalDataSource() {

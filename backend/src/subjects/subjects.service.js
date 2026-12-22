@@ -227,6 +227,173 @@ class SubjectsService {
         });
         return this.subjectRepo.save(subject);
     }
+    async getRegulationTypeMarksRules(regulationId) {
+        const rows = await this.subjectRepo.manager.query(
+            `SELECT courseId, yearOfStudy, subjectType, maxInternalMarks, maxExternalMarks, maxTotalMarks
+             FROM regulation_internal_settings
+             WHERE regulationId = ?`,
+            [Number(regulationId)],
+        ).catch(() => []);
+        const globalRows = await this.subjectRepo.manager.query(
+            `SELECT subjectType, maxInternalMarks, maxExternalMarks, maxTotalMarks
+             FROM regulation_internal_settings
+             WHERE regulationId IS NULL OR regulationCode = 'GLOBAL_DEFAULT'`,
+        ).catch(() => []);
+
+        const regBaseline = rows.find((r) => !r.courseId && !r.yearOfStudy && !r.subjectType)
+            || globalRows.find((r) => !r.subjectType)
+            || { maxInternalMarks: 30, maxExternalMarks: 70, maxTotalMarks: 100 };
+
+        const byType = new Map();
+        for (const gr of globalRows) {
+            if (!gr.subjectType) continue;
+            byType.set(String(gr.subjectType).trim().toLowerCase(), {
+                maxInternalMarks: Number(gr.maxInternalMarks ?? 30),
+                maxExternalMarks: Number(gr.maxExternalMarks ?? 70),
+                maxTotalMarks: Number(gr.maxTotalMarks ?? 100),
+            });
+        }
+        for (const rr of rows) {
+            if (!rr.subjectType || rr.courseId || rr.yearOfStudy) continue;
+            byType.set(String(rr.subjectType).trim().toLowerCase(), {
+                maxInternalMarks: Number(rr.maxInternalMarks ?? 30),
+                maxExternalMarks: Number(rr.maxExternalMarks ?? 70),
+                maxTotalMarks: Number(rr.maxTotalMarks ?? 100),
+            });
+        }
+
+        return {
+            baseline: {
+                maxInternalMarks: Number(regBaseline.maxInternalMarks ?? 30),
+                maxExternalMarks: Number(regBaseline.maxExternalMarks ?? 70),
+                maxTotalMarks: Number(regBaseline.maxTotalMarks ?? 100),
+            },
+            byType,
+        };
+    }
+    async bulkCreate(regulationId, rows) {
+        const reg = await this.assertRegulation(Number(regulationId));
+        if (!Array.isArray(rows) || rows.length === 0) {
+            throw AppError.badRequest('Provide at least one subject row to upload');
+        }
+
+        const activeTypes = await this.findActiveSubjectTypes();
+        const typeByKey = new Map();
+        for (const t of activeTypes) {
+            typeByKey.set(t.code.trim().toLowerCase(), t);
+            typeByKey.set(t.name.trim().toLowerCase(), t);
+        }
+
+        const existingSubjects = await this.subjectRepo.find({
+            where: { regulationId: Number(regulationId) },
+            select: ['id', 'code'],
+        });
+        const existingCodes = new Set(existingSubjects.map((s) => String(s.code).trim().toUpperCase()));
+        const seenInBatch = new Set();
+        const { baseline, byType } = await this.getRegulationTypeMarksRules(regulationId);
+
+        const errors = [];
+        const toInsert = [];
+
+        for (let i = 0; i < rows.length; i++) {
+            const rowNum = i + 1;
+            const raw = rows[i] || {};
+            const code = String(raw.code ?? '').trim().toUpperCase();
+            const name = String(raw.name ?? '').trim();
+            const typeInput = String(raw.type ?? '').trim().toLowerCase();
+            const credits = raw.credits !== undefined && raw.credits !== '' && raw.credits !== null
+                ? Number(raw.credits)
+                : 0;
+            const internalMarks = raw.internalMarks !== undefined && raw.internalMarks !== '' && raw.internalMarks !== null
+                ? Number(raw.internalMarks)
+                : 0;
+            const externalMarks = raw.externalMarks !== undefined && raw.externalMarks !== '' && raw.externalMarks !== null
+                ? Number(raw.externalMarks)
+                : 0;
+            const status = String(raw.status ?? SubjectStatus.ACTIVE).trim().toLowerCase() === SubjectStatus.INACTIVE
+                ? SubjectStatus.INACTIVE
+                : SubjectStatus.ACTIVE;
+
+            if (!code || !name) {
+                errors.push({ row: rowNum, code, message: 'Subject code and name are required.' });
+                continue;
+            }
+            if (existingCodes.has(code)) {
+                errors.push({ row: rowNum, code, message: `Subject code '${code}' already exists in ${reg.code}.` });
+                continue;
+            }
+            if (seenInBatch.has(code)) {
+                errors.push({ row: rowNum, code, message: `Duplicate subject code '${code}' in uploaded file.` });
+                continue;
+            }
+
+            const matchedType = typeByKey.get(typeInput);
+            if (!matchedType) {
+                errors.push({
+                    row: rowNum,
+                    code,
+                    message: `Invalid or inactive subject type '${raw.type || ''}'. Allowed: ${activeTypes.map((t) => t.name).join(', ')}.`,
+                });
+                continue;
+            }
+
+            if (Number.isNaN(credits) || credits < 0) {
+                errors.push({ row: rowNum, code, message: 'Credits must be a non-negative number.' });
+                continue;
+            }
+            if (Number.isNaN(internalMarks) || internalMarks < 0 || Number.isNaN(externalMarks) || externalMarks < 0) {
+                errors.push({ row: rowNum, code, message: 'Internal and external marks must be non-negative.' });
+                continue;
+            }
+
+            const rule = byType.get(matchedType.code.toLowerCase()) || baseline;
+            const expectedInt = Number(rule.maxInternalMarks);
+            const expectedExt = Number(rule.maxExternalMarks);
+            const expectedTot = Number(rule.maxTotalMarks || expectedInt + expectedExt);
+            const isExactMatch = internalMarks === expectedInt && externalMarks === expectedExt;
+            const isExternalOnlyMatch = internalMarks === 0 && externalMarks === expectedTot;
+
+            if (!isExactMatch && !isExternalOnlyMatch) {
+                errors.push({
+                    row: rowNum,
+                    code,
+                    message: `Marks mismatch for ${reg.code} (${matchedType.name}): expected ${expectedInt} Int / ${expectedExt} Ext (or 0 Int / ${expectedTot} Ext), got ${internalMarks} Int / ${externalMarks} Ext.`,
+                });
+                continue;
+            }
+
+            seenInBatch.add(code);
+            toInsert.push(
+                this.subjectRepo.create({
+                    regulationId: Number(regulationId),
+                    code,
+                    name,
+                    type: matchedType.code,
+                    credits,
+                    internalMarks,
+                    externalMarks,
+                    totalMarks: internalMarks + externalMarks,
+                    status,
+                    yearOfStudy: 1,
+                }),
+            );
+        }
+
+        if (errors.length > 0) {
+            const firstErr = errors[0];
+            const err = AppError.badRequest(
+                `Bulk upload validation failed (${errors.length} error${errors.length === 1 ? '' : 's'}). Row ${firstErr.row} (${firstErr.code || 'N/A'}): ${firstErr.message}`,
+            );
+            err.details = { errors };
+            throw err;
+        }
+
+        const saved = await this.subjectRepo.save(toInsert);
+        return {
+            createdCount: saved.length,
+            subjects: saved,
+        };
+    }
     async findAll(regulationId, actor) {
         const where = regulationId ? { regulationId } : {};
         let subjects = await this.subjectRepo.find({ where, order: { code: 'ASC' } });
@@ -282,6 +449,173 @@ class SubjectsService {
                     Number(subject.internalMarks) + Number(subject.externalMarks);
         }
         return this.subjectRepo.save(subject);
+    }
+    async getRegulationTypeMarksRules(regulationId) {
+        const rows = await this.subjectRepo.manager.query(
+            `SELECT courseId, yearOfStudy, subjectType, maxInternalMarks, maxExternalMarks, maxTotalMarks
+             FROM regulation_internal_settings
+             WHERE regulationId = ?`,
+            [Number(regulationId)],
+        ).catch(() => []);
+        const globalRows = await this.subjectRepo.manager.query(
+            `SELECT subjectType, maxInternalMarks, maxExternalMarks, maxTotalMarks
+             FROM regulation_internal_settings
+             WHERE regulationId IS NULL OR regulationCode = 'GLOBAL_DEFAULT'`,
+        ).catch(() => []);
+
+        const regBaseline = rows.find((r) => !r.courseId && !r.yearOfStudy && !r.subjectType)
+            || globalRows.find((r) => !r.subjectType)
+            || { maxInternalMarks: 30, maxExternalMarks: 70, maxTotalMarks: 100 };
+
+        const byType = new Map();
+        for (const gr of globalRows) {
+            if (!gr.subjectType) continue;
+            byType.set(String(gr.subjectType).trim().toLowerCase(), {
+                maxInternalMarks: Number(gr.maxInternalMarks ?? 30),
+                maxExternalMarks: Number(gr.maxExternalMarks ?? 70),
+                maxTotalMarks: Number(gr.maxTotalMarks ?? 100),
+            });
+        }
+        for (const rr of rows) {
+            if (!rr.subjectType || rr.courseId || rr.yearOfStudy) continue;
+            byType.set(String(rr.subjectType).trim().toLowerCase(), {
+                maxInternalMarks: Number(rr.maxInternalMarks ?? 30),
+                maxExternalMarks: Number(rr.maxExternalMarks ?? 70),
+                maxTotalMarks: Number(rr.maxTotalMarks ?? 100),
+            });
+        }
+
+        return {
+            baseline: {
+                maxInternalMarks: Number(regBaseline.maxInternalMarks ?? 30),
+                maxExternalMarks: Number(regBaseline.maxExternalMarks ?? 70),
+                maxTotalMarks: Number(regBaseline.maxTotalMarks ?? 100),
+            },
+            byType,
+        };
+    }
+    async bulkCreate(regulationId, rows) {
+        const reg = await this.assertRegulation(Number(regulationId));
+        if (!Array.isArray(rows) || rows.length === 0) {
+            throw AppError.badRequest('Provide at least one subject row to upload');
+        }
+
+        const activeTypes = await this.findActiveSubjectTypes();
+        const typeByKey = new Map();
+        for (const t of activeTypes) {
+            typeByKey.set(t.code.trim().toLowerCase(), t);
+            typeByKey.set(t.name.trim().toLowerCase(), t);
+        }
+
+        const existingSubjects = await this.subjectRepo.find({
+            where: { regulationId: Number(regulationId) },
+            select: ['id', 'code'],
+        });
+        const existingCodes = new Set(existingSubjects.map((s) => String(s.code).trim().toUpperCase()));
+        const seenInBatch = new Set();
+        const { baseline, byType } = await this.getRegulationTypeMarksRules(regulationId);
+
+        const errors = [];
+        const toInsert = [];
+
+        for (let i = 0; i < rows.length; i++) {
+            const rowNum = i + 1;
+            const raw = rows[i] || {};
+            const code = String(raw.code ?? '').trim().toUpperCase();
+            const name = String(raw.name ?? '').trim();
+            const typeInput = String(raw.type ?? '').trim().toLowerCase();
+            const credits = raw.credits !== undefined && raw.credits !== '' && raw.credits !== null
+                ? Number(raw.credits)
+                : 0;
+            const internalMarks = raw.internalMarks !== undefined && raw.internalMarks !== '' && raw.internalMarks !== null
+                ? Number(raw.internalMarks)
+                : 0;
+            const externalMarks = raw.externalMarks !== undefined && raw.externalMarks !== '' && raw.externalMarks !== null
+                ? Number(raw.externalMarks)
+                : 0;
+            const status = String(raw.status ?? SubjectStatus.ACTIVE).trim().toLowerCase() === SubjectStatus.INACTIVE
+                ? SubjectStatus.INACTIVE
+                : SubjectStatus.ACTIVE;
+
+            if (!code || !name) {
+                errors.push({ row: rowNum, code, message: 'Subject code and name are required.' });
+                continue;
+            }
+            if (existingCodes.has(code)) {
+                errors.push({ row: rowNum, code, message: `Subject code '${code}' already exists in ${reg.code}.` });
+                continue;
+            }
+            if (seenInBatch.has(code)) {
+                errors.push({ row: rowNum, code, message: `Duplicate subject code '${code}' in uploaded file.` });
+                continue;
+            }
+
+            const matchedType = typeByKey.get(typeInput);
+            if (!matchedType) {
+                errors.push({
+                    row: rowNum,
+                    code,
+                    message: `Invalid or inactive subject type '${raw.type || ''}'. Allowed: ${activeTypes.map((t) => t.name).join(', ')}.`,
+                });
+                continue;
+            }
+
+            if (Number.isNaN(credits) || credits < 0) {
+                errors.push({ row: rowNum, code, message: 'Credits must be a non-negative number.' });
+                continue;
+            }
+            if (Number.isNaN(internalMarks) || internalMarks < 0 || Number.isNaN(externalMarks) || externalMarks < 0) {
+                errors.push({ row: rowNum, code, message: 'Internal and external marks must be non-negative.' });
+                continue;
+            }
+
+            const rule = byType.get(matchedType.code.toLowerCase()) || baseline;
+            const expectedInt = Number(rule.maxInternalMarks);
+            const expectedExt = Number(rule.maxExternalMarks);
+            const expectedTot = Number(rule.maxTotalMarks || expectedInt + expectedExt);
+            const isExactMatch = internalMarks === expectedInt && externalMarks === expectedExt;
+            const isExternalOnlyMatch = internalMarks === 0 && externalMarks === expectedTot;
+
+            if (!isExactMatch && !isExternalOnlyMatch) {
+                errors.push({
+                    row: rowNum,
+                    code,
+                    message: `Marks mismatch for ${reg.code} (${matchedType.name}): expected ${expectedInt} Int / ${expectedExt} Ext (or 0 Int / ${expectedTot} Ext), got ${internalMarks} Int / ${externalMarks} Ext.`,
+                });
+                continue;
+            }
+
+            seenInBatch.add(code);
+            toInsert.push(
+                this.subjectRepo.create({
+                    regulationId: Number(regulationId),
+                    code,
+                    name,
+                    type: matchedType.code,
+                    credits,
+                    internalMarks,
+                    externalMarks,
+                    totalMarks: internalMarks + externalMarks,
+                    status,
+                    yearOfStudy: 1,
+                }),
+            );
+        }
+
+        if (errors.length > 0) {
+            const firstErr = errors[0];
+            const err = AppError.badRequest(
+                `Bulk upload validation failed (${errors.length} error${errors.length === 1 ? '' : 's'}). Row ${firstErr.row} (${firstErr.code || 'N/A'}): ${firstErr.message}`,
+            );
+            err.details = { errors };
+            throw err;
+        }
+
+        const saved = await this.subjectRepo.save(toInsert);
+        return {
+            createdCount: saved.length,
+            subjects: saved,
+        };
     }
     async remove(id) {
         const subject = await this.findOne(id);

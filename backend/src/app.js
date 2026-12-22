@@ -33,6 +33,7 @@ const {
 const { createUsersRoutes } = require('./auth/users.routes');
 const { createFeeHeadsRoutes } = require('./fee-management/fee-heads.routes');
 const { createMarksRoutes } = require('./exam/marks.routes');
+const { createSeatingRoutes } = require('./seating/seating.routes');
 
 function createApp(services) {
   const app = express();
@@ -401,6 +402,7 @@ function createApp(services) {
   api.use('/settings', createSettingsRoutes(services));
   api.use('/professionals', createProfessionalsRoutes(services));
   api.use('/remuneration', createRemunerationRoutes(services));
+  api.use('/seating', createSeatingRoutes(services));
   api.use('/user-management', createUsersRoutes(services));
 
   app.use(`/${config.apiPrefix}`, api);

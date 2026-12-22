@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ApiError, api } from '@/lib/api';
-import { Exam, HallTicket } from '@/types/exam';
+import { Exam, ExamType, HallTicket } from '@/types/exam';
 import { ExamFeeRecord } from '@/types/fee';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, CardBody } from '@/components/ui/Card';
@@ -96,6 +96,9 @@ export default function DuplicateHallTicketsPage() {
   const [branchFilter, setBranchFilter] = useState('');
   const [batchFilter, setBatchFilter] = useState('');
   const [search, setSearch] = useState('');
+  const [manualPin, setManualPin] = useState('');
+  const [manualStudentName, setManualStudentName] = useState('');
+  const [raisingManual, setRaisingManual] = useState(false);
 
   const selectedExam = useMemo(
     () => exams.find((exam) => String(exam.id) === examId) ?? null,
@@ -356,6 +359,52 @@ export default function DuplicateHallTicketsPage() {
     }
   }
 
+  async function handleManualPinRaise() {
+    const pin = manualPin.trim().toUpperCase();
+    if (!examId) {
+      setError('Select an examination notification first.');
+      return;
+    }
+    if (!pin) {
+      setError('Enter a student PIN / roll number.');
+      return;
+    }
+    setError('');
+    setRaisingManual(true);
+    try {
+      let resolvedName = manualStudentName.trim();
+      if (!resolvedName) {
+        const sdmsRes = await api
+          .getSdmsStudents({ search: pin, limit: 5 })
+          .catch(() => ({ items: [] }));
+        const exact = sdmsRes.items.find(
+          (s) =>
+            s.pinNo?.trim().toLowerCase() === pin.toLowerCase() ||
+            s.admissionNumber?.trim().toLowerCase() === pin.toLowerCase(),
+        );
+        if (exact?.studentName) {
+          resolvedName = exact.studentName;
+        }
+      }
+
+      const record = await api.createDuplicateHallTicketFeeRecord(
+        Number(examId),
+        pin,
+        resolvedName || pin,
+      );
+      router.push(
+        `/dashboard/fees/collect/${encodeURIComponent(pin)}?examId=${examId}&from=duplicate-hall-tickets&feeRecordId=${record.id}`,
+      );
+    } catch (err) {
+      setRaisingManual(false);
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to create duplicate hall ticket fee for this PIN.',
+      );
+    }
+  }
+
   async function resolveTicket(
     examIdValue: number,
     studentRollNumber: string,
@@ -366,13 +415,70 @@ export default function DuplicateHallTicketsPage() {
         rollKey(ticket.studentRollNumber) === rollKey(studentRollNumber),
     );
     if (fromLoaded) return fromLoaded;
-    const result = await api.getExamHallTickets(examIdValue);
-    return (
-      (result.tickets || []).find(
-        (ticket) =>
-          rollKey(ticket.studentRollNumber) === rollKey(studentRollNumber),
-      ) ?? null
+    const result = await api.getExamHallTickets(examIdValue).catch(() => ({ tickets: [] as HallTicket[] }));
+    const found = (result.tickets || []).find(
+      (ticket) =>
+        rollKey(ticket.studentRollNumber) === rollKey(studentRollNumber),
     );
+    if (found) return found;
+
+    // Fallback for manually added outer students who do not have an original hall ticket row
+    const examObj = exams.find((e) => e.id === examIdValue) || null;
+    const rec = duplicateRecords.find(
+      (r) =>
+        r.examId === examIdValue &&
+        rollKey(r.studentRollNumber) === rollKey(studentRollNumber),
+    );
+    if (!examObj && !rec) return null;
+
+    const sdmsRes = await api
+      .getSdmsStudents({ search: studentRollNumber, limit: 5 })
+      .catch(() => ({ items: [] }));
+    const sdmsStudent = sdmsRes.items.find(
+      (s) =>
+        s.pinNo?.trim().toLowerCase() === rollKey(studentRollNumber) ||
+        s.admissionNumber?.trim().toLowerCase() === rollKey(studentRollNumber),
+    );
+
+    const branchName = sdmsStudent?.branch || examObj?.branch || '—';
+    const papers = (examObj?.examSubjects ?? [])
+      .filter(
+        (es) =>
+          !es.branch ||
+          es.branch.toLowerCase() === 'all' ||
+          es.branch.toLowerCase() === branchName.toLowerCase(),
+      )
+      .map((es) => ({
+        subjectId: es.subjectId,
+        code: es.subject?.code || String(es.subjectId),
+        name: es.subject?.name || '',
+        examDate: es.examDate ?? null,
+        session: es.session ?? null,
+        startTime: es.startTime ?? null,
+        endTime: es.endTime ?? null,
+        durationMinutes: es.durationMinutes ?? null,
+        fee: Number(es.fee ?? 0),
+      }));
+
+    return {
+      applicationId: rec?.id ?? 0,
+      examId: examIdValue,
+      examName: examObj?.name || rec?.exam?.name || `Exam #${examIdValue}`,
+      examType: (examObj?.type || rec?.examType || 'regular') as ExamType,
+      college: sdmsStudent?.college || examObj?.college || null,
+      course: sdmsStudent?.course || examObj?.course || '',
+      center: sdmsStudent?.college || examObj?.college || '',
+      branch: branchName,
+      batch: sdmsStudent?.batch || examObj?.batch || '',
+      yearOfStudy: sdmsStudent?.currentYear || examObj?.yearOfStudy || 1,
+      semester: sdmsStudent?.currentSemester || examObj?.semester || 1,
+      studentRollNumber,
+      studentName: rec?.studentName || sdmsStudent?.studentName || studentRollNumber,
+      studentPhotoUrl: null,
+      hallTicketsReleasedAt:
+        examObj?.hallTicketsReleasedAt || new Date().toISOString(),
+      papers,
+    };
   }
 
   async function handlePrintDuplicate(
@@ -589,6 +695,50 @@ export default function DuplicateHallTicketsPage() {
               </Button>
             </div>
           </div>
+
+          {activeTab === 'raise' && selectedExam ? (
+            <div className="rounded-lg border border-sky-200 bg-sky-50/60 p-3.5">
+              <div className="flex flex-col gap-3 lg:flex-row lg:items-end">
+                <div className="flex-1 space-y-1">
+                  <p className="text-xs font-bold text-sky-950">
+                    Add Outer / Manual Student by PIN
+                  </p>
+                  <p className="text-[11px] text-sky-800">
+                    For outer students not listed below, enter their PIN number to raise a duplicate hall ticket fee ({money(liveDuplicateFee)}) for <strong>{selectedExam.name}</strong>.
+                  </p>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-3 lg:w-[34rem]">
+                  <input
+                    type="text"
+                    value={manualPin}
+                    onChange={(event) =>
+                      setManualPin(event.target.value.toUpperCase())
+                    }
+                    placeholder="PIN / Roll Number *"
+                    className={selectClass}
+                    disabled={raisingManual}
+                  />
+                  <input
+                    type="text"
+                    value={manualStudentName}
+                    onChange={(event) =>
+                      setManualStudentName(event.target.value)
+                    }
+                    placeholder="Student Name (optional)"
+                    className={selectClass}
+                    disabled={raisingManual}
+                  />
+                  <Button
+                    type="button"
+                    onClick={() => void handleManualPinRaise()}
+                    disabled={raisingManual || !manualPin.trim()}
+                  >
+                    {raisingManual ? 'Preparing…' : 'Add & Collect Fee'}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </CardBody>
       </Card>
 

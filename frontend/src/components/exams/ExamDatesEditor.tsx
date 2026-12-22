@@ -44,15 +44,20 @@ function addDays(dateStr: string, days: number): string {
   return `${resY}-${resM}-${resD}`;
 }
 
+function isSunday(dateStr: string): boolean {
+  const match = String(dateStr).trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return false;
+  const [, y, m, d] = match;
+  return new Date(Number(y), Number(m) - 1, Number(d)).getDay() === 0;
+}
+
+function ensureWorkingDate(dateStr: string): string {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+  return isSunday(dateStr) ? addDays(dateStr, 1) : dateStr;
+}
+
 function nextWorkingDate(dateStr: string): string {
-  let next = addDays(dateStr, 1);
-  const [y, m, d] = next.split('-').map(Number);
-  const dt = new Date(y, m - 1, d);
-  if (dt.getDay() === 0) {
-    // Skip Sunday
-    next = addDays(next, 1);
-  }
-  return next;
+  return ensureWorkingDate(addDays(dateStr, 1));
 }
 
 function fmtDate(value: string | null | undefined) {
@@ -195,6 +200,35 @@ export function ExamDatesEditor({
     return Array.from(map.entries());
   }, [subjectRows]);
 
+  function computeAutoFilledRows(
+    rows: SubjectScheduleState[],
+    startDate: string,
+  ): { nextRows: SubjectScheduleState[]; maxDate: string } {
+    const firstWorking = ensureWorkingDate(startDate);
+    const branchNextDate = new Map<string, string>();
+    let maxDate = firstWorking;
+
+    const nextRows = rows.map((row) => {
+      const bKey = `${row.branch || 'Common'}|${row.section || ''}`;
+      const assignedDate = branchNextDate.has(bKey)
+        ? nextWorkingDate(branchNextDate.get(bKey)!)
+        : firstWorking;
+      branchNextDate.set(bKey, assignedDate);
+      if (assignedDate > maxDate) maxDate = assignedDate;
+
+      return {
+        ...row,
+        examDate: assignedDate,
+        session: row.session || 'FN',
+        startTime: row.startTime || '10:00',
+        endTime: row.endTime || '13:00',
+        durationMinutes: row.durationMinutes || '180',
+      };
+    });
+
+    return { nextRows, maxDate };
+  }
+
   function handleAutoFillDates() {
     setEditorError('');
     if (!examinationStartDate) {
@@ -218,25 +252,12 @@ export function ExamDatesEditor({
 
     setStartDateError('');
     setEndDateError('');
-    let currentDate = examinationStartDate;
-    setSubjectRows((prev) => {
-      return prev.map((row, idx) => {
-        const assignedDate = idx === 0 ? currentDate : nextWorkingDate(currentDate);
-        currentDate = assignedDate;
-        return {
-          ...row,
-          examDate: assignedDate,
-          session: row.session || 'FN',
-          startTime: row.startTime || '10:00',
-          endTime: row.endTime || '13:00',
-          durationMinutes: row.durationMinutes || '180',
-        };
-      });
-    });
-    if (!examinationEndDate && subjectRows.length > 0) {
-      setExaminationEndDate(currentDate);
+    const { nextRows, maxDate } = computeAutoFilledRows(subjectRows, examinationStartDate);
+    setSubjectRows(nextRows);
+    if (!examinationEndDate || maxDate > examinationEndDate) {
+      setExaminationEndDate(maxDate);
     }
-    toast.push('Auto-filled sequential dates skipping Sundays.', 'success');
+    toast.push('Auto-filled sequential dates per branch (skipping Sundays).', 'success');
   }
 
   function handleApplyBulkTimings() {
@@ -488,10 +509,21 @@ export function ExamDatesEditor({
                   : 'Start date of the overall examination window.'
               }
               onChange={(e) => {
-                const val = e.target.value;
+                const rawVal = e.target.value;
+                const val = rawVal ? ensureWorkingDate(rawVal) : '';
+                if (rawVal && val !== rawVal) {
+                  toast.push('Sunday skipped — shifted Examination Start Date to Monday.', 'info');
+                }
                 setExaminationStartDate(val);
-                validateStart(val);
-                if (examinationEndDate) {
+                const isValid = validateStart(val);
+                if (isValid && val && subjectRows.length > 0 && subjectRows.every((r) => !r.examDate)) {
+                  const { nextRows, maxDate } = computeAutoFilledRows(subjectRows, val);
+                  setSubjectRows(nextRows);
+                  if (!examinationEndDate || maxDate > examinationEndDate) {
+                    setExaminationEndDate(maxDate);
+                    validateEnd(maxDate, val);
+                  }
+                } else if (examinationEndDate) {
                   validateEnd(examinationEndDate, val);
                 }
               }}
@@ -646,23 +678,85 @@ export function ExamDatesEditor({
                               min={examinationStartDate || minExamStartDate}
                               max={examinationEndDate || undefined}
                               onChange={(e) => {
-                                const nextDateVal = e.target.value;
-                                updateRow({ examDate: nextDateVal });
+                                const rawVal = e.target.value;
+                                const nextDateVal = rawVal ? ensureWorkingDate(rawVal) : '';
+                                if (rawVal && nextDateVal !== rawVal) {
+                                  toast.push(`Sunday skipped for ${row.code} — shifted to Monday.`, 'info');
+                                }
+
                                 if (nextDateVal && appEndDateStr && nextDateVal <= appEndDateStr) {
+                                  updateRow({ examDate: nextDateVal });
                                   toast.push(
                                     `Date for ${row.code} must be after application closing date (${fmtDate(appEndDateStr)}).`,
                                     'danger',
                                   );
-                                } else if (nextDateVal && examinationStartDate && nextDateVal < examinationStartDate) {
+                                  return;
+                                }
+                                if (nextDateVal && examinationStartDate && nextDateVal < examinationStartDate) {
+                                  updateRow({ examDate: nextDateVal });
                                   toast.push(
                                     `Date for ${row.code} cannot be before exam start date (${fmtDate(examinationStartDate)}).`,
                                     'danger',
                                   );
-                                } else if (nextDateVal && examinationEndDate && nextDateVal > examinationEndDate) {
-                                  toast.push(
-                                    `Date for ${row.code} cannot be after exam end date (${fmtDate(examinationEndDate)}).`,
-                                    'danger',
+                                  return;
+                                }
+
+                                // Auto-fill remaining subjects in the same branch/section skipping Sundays
+                                const branchKey = `${row.branch || 'Common'}|${row.section || ''}`;
+                                let maxAssigned = examinationEndDate;
+                                setSubjectRows((prev) => {
+                                  const branchIndices: number[] = [];
+                                  prev.forEach((r, idx) => {
+                                    if (`${r.branch || 'Common'}|${r.section || ''}` === branchKey) {
+                                      branchIndices.push(idx);
+                                    }
+                                  });
+                                  const targetGlobalIdx = prev.findIndex(
+                                    (r) =>
+                                      r.subjectId === row.subjectId &&
+                                      r.branch === row.branch &&
+                                      r.section === row.section,
                                   );
+                                  const posInBranch = branchIndices.indexOf(targetGlobalIdx);
+                                  const next = [...prev];
+                                  if (targetGlobalIdx !== -1) {
+                                    next[targetGlobalIdx] = {
+                                      ...next[targetGlobalIdx],
+                                      examDate: nextDateVal,
+                                      session: next[targetGlobalIdx].session || 'FN',
+                                      startTime: next[targetGlobalIdx].startTime || '10:00',
+                                      endTime: next[targetGlobalIdx].endTime || '13:00',
+                                      durationMinutes: next[targetGlobalIdx].durationMinutes || '180',
+                                    };
+                                  }
+
+                                  if (nextDateVal && posInBranch !== -1) {
+                                    const isFirstInBranch = posInBranch === 0;
+                                    let cursor = nextDateVal;
+                                    for (let k = posInBranch + 1; k < branchIndices.length; k++) {
+                                      const gIdx = branchIndices[k];
+                                      cursor = nextWorkingDate(cursor);
+                                      if (isFirstInBranch || !next[gIdx].examDate) {
+                                        next[gIdx] = {
+                                          ...next[gIdx],
+                                          examDate: cursor,
+                                          session: next[gIdx].session || 'FN',
+                                          startTime: next[gIdx].startTime || '10:00',
+                                          endTime: next[gIdx].endTime || '13:00',
+                                          durationMinutes: next[gIdx].durationMinutes || '180',
+                                        };
+                                        if (!maxAssigned || cursor > maxAssigned) {
+                                          maxAssigned = cursor;
+                                        }
+                                      }
+                                    }
+                                  }
+                                  return next;
+                                });
+
+                                if (nextDateVal && maxAssigned && (!examinationEndDate || maxAssigned > examinationEndDate)) {
+                                  setExaminationEndDate(maxAssigned);
+                                  validateEnd(maxAssigned);
                                 }
                               }}
                               className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-[var(--primary)] focus:ring-1 focus:ring-[var(--primary)]"

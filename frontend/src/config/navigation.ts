@@ -12,6 +12,10 @@ export type NavItem = {
     | 'fees'
     | 'reports'
     | 'remuneration'
+    | 'seating-rooms'
+    | 'seating-mapping'
+    | 'seating-saved'
+    | 'seating-d-form'
     | 'settings'
     | 'users'
     | 'internal-exams'
@@ -42,6 +46,7 @@ export type NavGroup = {
     | 'internals'
     | 'externals'
     | 'examinations'
+    | 'seating-plan'
     | 'results'
     | 'finance'
     | 'administration';
@@ -193,6 +198,40 @@ export const navigation: NavGroup[] = [
         description: 'Bills for external setters, evaluators & examiners',
         icon: 'remuneration',
         privilege: 'remuneration:read',
+      },
+    ],
+  },
+  {
+    title: 'Seating Plan',
+    icon: 'seating-plan',
+    items: [
+      {
+        href: '/dashboard/seating-plan/rooms',
+        label: 'Room Creation',
+        description: 'Configure exam rooms, rows, columns & seating capacity',
+        icon: 'seating-rooms',
+        privilege: 'seating:read',
+      },
+      {
+        href: '/dashboard/seating-plan/mapping',
+        label: 'Seating Mapping',
+        description: 'Order rooms, set strength & map appearing students via Excel',
+        icon: 'seating-mapping',
+        privilege: 'seating:read',
+      },
+      {
+        href: '/dashboard/seating-plan/saved',
+        label: 'Saved Seating Plans',
+        description: 'Browse, inspect, print & export date-wise seating plans',
+        icon: 'seating-saved',
+        privilege: 'seating:read',
+      },
+      {
+        href: '/dashboard/seating-plan/d-form',
+        label: 'D-Form',
+        description: 'Date, branch & notification-wise D-Form student list & print',
+        icon: 'seating-d-form',
+        privilege: 'seating:read',
       },
     ],
   },

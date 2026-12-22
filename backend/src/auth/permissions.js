@@ -147,6 +147,14 @@ const PRIVILEGE_GROUPS = [
     ],
   },
   {
+    id: 'seating_plan',
+    label: 'Seating Plan',
+    privileges: [
+      { key: 'seating:read', label: 'View seating plan & rooms' },
+      { key: 'seating:write', label: 'Create, update, and delete seating rooms' },
+    ],
+  },
+  {
     id: 'settings',
     label: 'Settings',
     privileges: [

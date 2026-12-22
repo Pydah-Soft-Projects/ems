@@ -13,6 +13,7 @@ import { Tabs } from '@/components/ui/Tabs';
 import { ConfirmDialog } from '@/components/ui/Dialog';
 import { SubjectTable } from '@/components/subjects/SubjectTable';
 import { SubjectTypesDialog } from '@/components/subjects/SubjectTypesDialog';
+import { SubjectBulkUploadModal } from '@/components/subjects/SubjectBulkUploadModal';
 import { useToast } from '@/components/ui/Toast';
 
 export default function SubjectsPage() {
@@ -25,6 +26,7 @@ export default function SubjectsPage() {
   const [saving, setSaving] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [typesOpen, setTypesOpen] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
   const [selectedSubject, setSelectedSubject] = useState<Subject | null>(null);
   const [actionError, setActionError] = useState('');
 
@@ -93,6 +95,9 @@ export default function SubjectsPage() {
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" onClick={() => setTypesOpen(true)}>
               Manage types
+            </Button>
+            <Button variant="secondary" onClick={() => setBulkOpen(true)}>
+              Bulk upload (Excel)
             </Button>
             <Button onClick={() => router.push('/dashboard/subjects/new')}>
               New subject
@@ -181,6 +186,15 @@ export default function SubjectsPage() {
       <SubjectTypesDialog
         open={typesOpen}
         onClose={() => setTypesOpen(false)}
+      />
+
+      <SubjectBulkUploadModal
+        open={bulkOpen}
+        onClose={() => setBulkOpen(false)}
+        regulations={regulations}
+        defaultRegulationId={regulationFilter}
+        existingSubjects={subjects}
+        onUploaded={() => loadSubjects()}
       />
     </div>
   );

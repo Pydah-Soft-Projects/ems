@@ -1,5 +1,13 @@
 import { clearAuth, getToken, LoginResponse, AuthUser } from './auth';
 import {
+  SeatingRoom,
+  CreateSeatingRoomInput,
+  UpdateSeatingRoomInput,
+  SeatingPlanSummary,
+  SeatingPlanDetail,
+  SaveSeatingPlanInput,
+} from '@/types/seating';
+import {
   Regulation,
   CreateRegulationInput,
   UpdateRegulationInput,
@@ -456,6 +464,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     });
+  },
+  bulkCreateSubjects(data: {
+    regulationId: number;
+    subjects: CreateSubjectInput[];
+  }) {
+    return request<{ createdCount: number; subjects: Subject[] }>(
+      '/subjects/bulk',
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      },
+    );
   },
 
   updateSubject(id: number, data: UpdateSubjectInput) {
@@ -1987,5 +2007,56 @@ export const api = {
     return request<RegulationMarksAuditRecord[]>(
       `/settings/regulation-marks/history/${encodeURIComponent(String(regulationIdOrCode))}`
     );
+  },
+
+  // Seating Plan - Rooms
+  getSeatingRooms(params?: { collegeId?: number; collegeName?: string; status?: string }) {
+    const q = new URLSearchParams();
+    if (params?.collegeId !== undefined) q.set('collegeId', String(params.collegeId));
+    if (params?.collegeName) q.set('collegeName', params.collegeName);
+    if (params?.status) q.set('status', params.status);
+    const queryStr = q.toString() ? `?${q.toString()}` : '';
+    return request<SeatingRoom[]>(`/seating/rooms${queryStr}`);
+  },
+  createSeatingRoom(data: CreateSeatingRoomInput) {
+    return request<SeatingRoom>('/seating/rooms', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+  updateSeatingRoom(id: number, data: UpdateSeatingRoomInput) {
+    return request<SeatingRoom>(`/seating/rooms/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  },
+  deleteSeatingRoom(id: number) {
+    return request<{ deleted: boolean; id: number }>(`/seating/rooms/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // Seating Plan - Date-wise Plans
+  getSeatingPlans(params?: { examDate?: string; session?: string; collegeName?: string }) {
+    const q = new URLSearchParams();
+    if (params?.examDate) q.set('examDate', params.examDate);
+    if (params?.session) q.set('session', params.session);
+    if (params?.collegeName) q.set('collegeName', params.collegeName);
+    const queryStr = q.toString() ? `?${q.toString()}` : '';
+    return request<SeatingPlanSummary[]>(`/seating/plans${queryStr}`);
+  },
+  getSeatingPlan(id: number) {
+    return request<SeatingPlanDetail>(`/seating/plans/${id}`);
+  },
+  saveSeatingPlan(data: SaveSeatingPlanInput) {
+    return request<SeatingPlanDetail>('/seating/plans', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+  deleteSeatingPlan(id: number) {
+    return request<{ deleted: boolean; id: number }>(`/seating/plans/${id}`, {
+      method: 'DELETE',
+    });
   },
 };

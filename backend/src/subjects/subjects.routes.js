@@ -70,6 +70,15 @@ function createSubjectsRoutes(services) {
   );
 
   router.post(
+    '/bulk',
+    requirePrivilege('subjects:write'),
+    asyncHandler(async (req, res) => {
+      const regulationId = parseId(req.body?.regulationId);
+      const subjects = Array.isArray(req.body?.subjects) ? req.body.subjects : [];
+      res.status(201).json(await services.subjects.bulkCreate(regulationId, subjects));
+    }),
+  );
+  router.post(
     '/',
     requirePrivilege('subjects:write'),
     asyncHandler(async (req, res) => {
