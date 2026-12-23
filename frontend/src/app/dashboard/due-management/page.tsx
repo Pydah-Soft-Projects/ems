@@ -93,64 +93,22 @@ export default function DueManagementPage() {
       string,
       { feeStatus: 'due' | 'no due' | 'permitted'; permitEndingDate?: string; permitRemarks?: string }
     >
-  >(() => {
-    if (typeof window === 'undefined') return {};
-    try {
-      const raw = window.localStorage.getItem(FEE_STATUS_OVERRIDE_KEY);
-      if (!raw) return {};
-      const parsed = JSON.parse(raw) as Record<
-        string,
-        { feeStatus: 'due' | 'no due' | 'permitted'; permitEndingDate?: string; permitRemarks?: string }
-      >;
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch {
-      return {};
-    }
-  });
+  >({});
   const [restrictionEnabled, setRestrictionEnabled] = useState(true);
-  const [manualDueMap, setManualDueMap] = useState<Record<string, boolean>>(() => {
-    if (typeof window === 'undefined') return {};
-    try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      if (!raw) return {};
-      const parsed = JSON.parse(raw) as Record<string, boolean>;
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch {
-      return {};
-    }
-  });
+  const [manualDueMap, setManualDueMap] = useState<Record<string, boolean>>({});
 
   const [savedCondonationMap, setSavedCondonationMap] = useState<
     Record<string, { enabled: boolean; amount: string; paid?: boolean }>
-  >(() => {
-    if (typeof window === 'undefined') return {};
-    try {
-      const raw = window.localStorage.getItem(CONDONATION_STORAGE_KEY);
-      if (!raw) return {};
-      const parsed = JSON.parse(raw) as Record<
-        string,
-        { enabled: boolean; amount: string; paid?: boolean }
-      >;
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch {
-      return {};
-    }
-  });
+  >({});
 
   const [condonationMap, setCondonationMap] = useState<
     Record<string, { enabled: boolean; amount: string; paid?: boolean }>
-  >(() => savedCondonationMap);
+  >({});
 
   const hasUnsavedCondonation = useMemo(
     () => JSON.stringify(condonationMap) !== JSON.stringify(savedCondonationMap),
     [condonationMap, savedCondonationMap],
   );
-
-  useEffect(() => {
-    if (Object.keys(manualDueMap).length) {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(manualDueMap));
-    }
-  }, [manualDueMap]);
 
   useEffect(() => {
     let mounted = true;
@@ -198,8 +156,8 @@ export default function DueManagementPage() {
             };
           }
         }
-        setSavedCondonationMap((prev) => ({ ...prev, ...nextCondonations }));
-        setCondonationMap((prev) => ({ ...prev, ...nextCondonations }));
+        setSavedCondonationMap(nextCondonations);
+        setCondonationMap(nextCondonations);
       } catch {
         // fallback to localStorage state if overrides endpoint unavailable
       }
@@ -244,6 +202,8 @@ export default function DueManagementPage() {
           setFeeSummary({ noDue: 0, permitted: 0, due: 0, pending: 0 });
         } else {
           setStudents(studentRes.items || []);
+          setFeeStatusOverrideMap({});
+          setManualDueMap({});
           setServerTotal(studentRes.total || 0);
           setServerTotalPages(Math.max(1, studentRes.totalPages || 1));
           setFeeSummary(
@@ -393,10 +353,25 @@ export default function DueManagementPage() {
         permitRemarks: null,
       })
       .then(() => {
-        toast.push(`Updated fee status to ${mode === 'no due' ? 'No Due' : 'Due'}.`, 'success');
+        setStudents((prev) =>
+          prev.map((s) =>
+            s.id === student.id
+              ? { ...s, feeStatus: mode, permitEndingDate: null, permitRemarks: null }
+              : s,
+          ),
+        );
+        setSelectedStudent((prev) =>
+          prev && prev.id === student.id
+            ? { ...prev, feeStatus: mode, permitEndingDate: null, permitRemarks: null }
+            : prev,
+        );
+        toast.push(
+          `Updated SDMS fee status to ${mode === 'no due' ? 'No Due' : 'Due'}.`,
+          'success',
+        );
       })
       .catch(() => {
-        toast.push('Saved locally; failed to sync to server.', 'danger');
+        toast.push('Saved locally; failed to update SDMS fee status.', 'danger');
       });
   }
 
@@ -447,11 +422,33 @@ export default function DueManagementPage() {
         permitEndingDate: permitDateInput.trim(),
         permitRemarks: permitReasonInput.trim(),
       });
+      setStudents((prev) =>
+        prev.map((s) =>
+          s.id === selectedStudent.id
+            ? {
+                ...s,
+                feeStatus: 'permitted',
+                permitEndingDate: permitDateInput.trim(),
+                permitRemarks: permitReasonInput.trim(),
+              }
+            : s,
+        ),
+      );
+      setSelectedStudent((prev) =>
+        prev && prev.id === selectedStudent.id
+          ? {
+              ...prev,
+              feeStatus: 'permitted',
+              permitEndingDate: permitDateInput.trim(),
+              permitRemarks: permitReasonInput.trim(),
+            }
+          : prev,
+      );
       setPermitDialogOpen(false);
-      toast.push('Permit date and reason saved.', 'success');
+      toast.push('Permit date and reason updated in SDMS.', 'success');
     } catch {
       setPermitDialogOpen(false);
-      toast.push('Saved locally; failed to sync permit to server.', 'danger');
+      toast.push('Saved locally; failed to update SDMS permit.', 'danger');
     }
   }
 

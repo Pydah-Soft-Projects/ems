@@ -12,6 +12,7 @@ const { SdmsStudent } = require('./entities/student.entity');
 const { SdmsStudentSection } = require('./entities/student-section.entity');
 const { SdmsStudentCredentials } = require('./entities/student-credentials.entity');
 const { SdmsEvent } = require('./entities/event.entity');
+const { DueManagementOverride } = require('./entities/due-override.entity');
 
 function pad2(value) {
     return String(value).padStart(2, '0');
@@ -1220,16 +1221,114 @@ class SdmsService {
         };
     }
 
+    async ensureDueOverrideTable() {
+        if (this._dueTableEnsured || !this.dataSource)
+            return;
+        await this.dataSource.query(`
+            CREATE TABLE IF NOT EXISTS due_management_overrides (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                studentId INT NULL,
+                pinNo VARCHAR(80) NULL,
+                admissionNumber VARCHAR(100) NULL,
+                condonationEnabled TINYINT(1) NOT NULL DEFAULT 0,
+                condonationAmount DECIMAL(10,2) NULL,
+                condonationPaid TINYINT(1) NOT NULL DEFAULT 0,
+                eligibility_status VARCHAR(20) NULL,
+                updatedBy VARCHAR(180) NULL,
+                createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY IDX_due_override_student (studentId),
+                KEY IDX_due_override_pin (pinNo)
+            )
+        `);
+        this._dueTableEnsured = true;
+    }
+
     async listDueOverrides() {
         if (!this.dueOverrideRepo)
             return [];
+        await this.ensureDueOverrideTable();
         return this.dueOverrideRepo.find();
+    }
+
+    /**
+     * Sync fee status and permit details directly onto the SDMS `students` row
+     * and record an `UPDATE_FEE_STATUS` entry in SDMS `audit_logs`.
+     */
+    async syncSdmsStudentFeeStatus(sdmsLookup, nextStatus, permitEndingDate, permitRemarks, updatedBy = null) {
+        if (!sdmsLookup) return;
+        let parsedData = {};
+        if (sdmsLookup.studentData) {
+            try {
+                parsedData = JSON.parse(sdmsLookup.studentData) || {};
+            }
+            catch {
+                parsedData = {};
+            }
+        }
+        parsedData.fee_status = nextStatus;
+        parsedData['Fee Status'] = nextStatus;
+        const pDate =
+            nextStatus === 'permitted'
+                ? permitEndingDate !== undefined && permitEndingDate !== null && String(permitEndingDate).trim() !== ''
+                    ? String(permitEndingDate).trim()
+                    : parsedData.permit_ending_date || parsedData['Permit Ending Date'] || null
+                : null;
+        const pReason =
+            nextStatus === 'permitted'
+                ? permitRemarks !== undefined && permitRemarks !== null && String(permitRemarks).trim() !== ''
+                    ? String(permitRemarks).trim()
+                    : parsedData.permit_remarks || parsedData['Permit Remarks'] || null
+                : null;
+        if (nextStatus === 'permitted') {
+            parsedData.permit_ending_date = pDate;
+            parsedData['Permit Ending Date'] = pDate;
+            parsedData.permit_remarks = pReason;
+            parsedData['Permit Remarks'] = pReason;
+        }
+        else {
+            delete parsedData.permit_ending_date;
+            delete parsedData['Permit Ending Date'];
+            delete parsedData.permit_remarks;
+            delete parsedData['Permit Remarks'];
+        }
+        const serializedData = JSON.stringify(parsedData);
+        await this.studentRepo.update(
+            { id: sdmsLookup.id },
+            {
+                feeStatus: nextStatus,
+                studentData: serializedData,
+            },
+        );
+        sdmsLookup.feeStatus = nextStatus;
+        sdmsLookup.studentData = serializedData;
+
+        if (this.dataSource) {
+            try {
+                const entityId = sdmsLookup.admissionNumber || sdmsLookup.pinNo || String(sdmsLookup.id);
+                const details = JSON.stringify({
+                    source: 'ems_portal',
+                    fee_status: nextStatus,
+                    updated_by: updatedBy,
+                    permit_ending_date: pDate,
+                    permit_remarks: pReason,
+                });
+                await this.dataSource.query(
+                    'INSERT INTO audit_logs (action_type, entity_type, entity_id, details) VALUES (?, ?, ?, ?)',
+                    ['UPDATE_FEE_STATUS', 'STUDENT', entityId, details],
+                );
+            }
+            catch {
+                // Non-fatal if audit_logs is unavailable in this environment
+            }
+        }
     }
 
     async saveDueOverride(payload = {}, user = null) {
         if (!this.dueOverrideRepo) {
             throw AppError.badRequest('Due override repository not configured');
         }
+        await this.ensureDueOverrideTable();
         const studentId =
             payload.studentId !== undefined && payload.studentId !== null && payload.studentId !== ''
                 ? Number(payload.studentId)
@@ -1268,26 +1367,37 @@ class SdmsService {
 
         const updatedBy = user?.email || user?.name || null;
 
-        // Read SDMS direct fee_status & permit_ending_date to compute eligibilityStatus ('eligible' | 'blocked')
-        let effectiveFeeStatus = payload.feeStatus || null;
-        let effectivePermitDate = payload.permitEndingDate || null;
-        if (!effectiveFeeStatus && (studentId || pinNo || admissionNumber)) {
-            const sdmsLookup = studentId
-                ? await this.studentRepo.findOne({ where: { id: studentId }, select: ['feeStatus', 'studentData'] })
+        // If feeStatus is explicitly changed from Due Management, update SDMS students table directly
+        let sdmsLookup = null;
+        if (studentId || pinNo || admissionNumber) {
+            sdmsLookup = studentId
+                ? await this.studentRepo.findOne({ where: { id: studentId }, select: ['id', 'pinNo', 'admissionNumber', 'feeStatus', 'studentData'] })
                 : pinNo
-                  ? await this.studentRepo.findOne({ where: { pinNo }, select: ['feeStatus', 'studentData'] })
-                  : await this.studentRepo.findOne({ where: { admissionNumber }, select: ['feeStatus', 'studentData'] });
-            if (sdmsLookup) {
-                effectiveFeeStatus = sdmsLookup.feeStatus || null;
-                if (!effectivePermitDate && sdmsLookup.studentData) {
-                    try {
-                        const parsed = JSON.parse(sdmsLookup.studentData);
-                        effectivePermitDate = parsed.permit_ending_date || parsed['Permit Ending Date'] || null;
-                    }
-                    catch {
-                        // ignore
-                    }
-                }
+                  ? await this.studentRepo.findOne({ where: { pinNo }, select: ['id', 'pinNo', 'admissionNumber', 'feeStatus', 'studentData'] })
+                  : await this.studentRepo.findOne({ where: { admissionNumber }, select: ['id', 'pinNo', 'admissionNumber', 'feeStatus', 'studentData'] });
+        }
+
+        if (payload.feeStatus !== undefined && payload.feeStatus !== null && sdmsLookup) {
+            const nextStatus = String(payload.feeStatus).trim().toLowerCase();
+            await this.syncSdmsStudentFeeStatus(
+                sdmsLookup,
+                nextStatus,
+                payload.permitEndingDate,
+                payload.permitRemarks,
+                updatedBy,
+            );
+        }
+
+        // Read SDMS direct fee_status & permit_ending_date to compute eligibilityStatus ('eligible' | 'blocked')
+        let effectiveFeeStatus = sdmsLookup?.feeStatus || payload.feeStatus || null;
+        let effectivePermitDate = payload.permitEndingDate || null;
+        if (sdmsLookup?.studentData && !effectivePermitDate) {
+            try {
+                const parsed = JSON.parse(sdmsLookup.studentData);
+                effectivePermitDate = parsed.permit_ending_date || parsed['Permit Ending Date'] || null;
+            }
+            catch {
+                // ignore
             }
         }
         const today = new Date().toISOString().slice(0, 10);
@@ -1332,6 +1442,7 @@ class SdmsService {
         if (!this.dueOverrideRepo) {
             throw AppError.badRequest('Due override repository not configured');
         }
+        await this.ensureDueOverrideTable();
         if (!Array.isArray(items)) {
             throw AppError.badRequest('items array is required');
         }
@@ -1346,14 +1457,24 @@ class SdmsService {
             .filter((id) => Number.isInteger(id) && id > 0);
 
         const existingByStudentId = new Map();
+        const sdmsStudentById = new Map();
         if (studentIds.length > 0) {
-            const existingRows = await this.dueOverrideRepo.find({
-                where: { studentId: In(studentIds) },
-            });
+            const [existingRows, sdmsRows] = await Promise.all([
+                this.dueOverrideRepo.find({
+                    where: { studentId: In(studentIds) },
+                }),
+                this.studentRepo.find({
+                    where: { id: In(studentIds) },
+                    select: ['id', 'pinNo', 'admissionNumber', 'feeStatus', 'studentData'],
+                }),
+            ]);
             for (const row of existingRows) {
                 if (row.studentId != null) {
                     existingByStudentId.set(Number(row.studentId), row);
                 }
+            }
+            for (const s of sdmsRows) {
+                sdmsStudentById.set(Number(s.id), s);
             }
         }
 
@@ -1369,6 +1490,24 @@ class SdmsService {
                 continue;
 
             const existing = studentId ? existingByStudentId.get(studentId) : null;
+            const sdmsRow = studentId ? sdmsStudentById.get(studentId) : null;
+            if (payload.feeStatus !== undefined && payload.feeStatus !== null && sdmsRow) {
+                const nextStatus = String(payload.feeStatus).trim().toLowerCase();
+                const currentStatus = String(sdmsRow.feeStatus || '').trim().toLowerCase();
+                const hasExplicitPermit =
+                    nextStatus === 'permitted' &&
+                    ((payload.permitEndingDate !== undefined && payload.permitEndingDate !== null && String(payload.permitEndingDate).trim() !== '') ||
+                        (payload.permitRemarks !== undefined && payload.permitRemarks !== null && String(payload.permitRemarks).trim() !== ''));
+                if (nextStatus !== currentStatus || hasExplicitPermit) {
+                    await this.syncSdmsStudentFeeStatus(
+                        sdmsRow,
+                        nextStatus,
+                        payload.permitEndingDate,
+                        payload.permitRemarks,
+                        updatedBy,
+                    );
+                }
+            }
             const condonationEnabled =
                 payload.condonationEnabled !== undefined
                     ? Boolean(payload.condonationEnabled)
@@ -1386,8 +1525,19 @@ class SdmsService {
                     : Boolean(existing?.condonationPaid)
                 : false;
 
-            const normalizedFee = String(payload.feeStatus || '').trim().toLowerCase();
-            const permitEndingDate = payload.permitEndingDate ? String(payload.permitEndingDate).trim() : null;
+            let sdmsPermitDate = null;
+            if (sdmsRow?.studentData) {
+                try {
+                    const parsed = JSON.parse(sdmsRow.studentData);
+                    sdmsPermitDate = parsed.permit_ending_date || parsed['Permit Ending Date'] || null;
+                }
+                catch {
+                    // ignore
+                }
+            }
+
+            const normalizedFee = String(sdmsRow?.feeStatus ?? payload.feeStatus ?? '').trim().toLowerCase();
+            const permitEndingDate = sdmsPermitDate || (payload.permitEndingDate ? String(payload.permitEndingDate).trim() : null);
             let eligibilityStatus = 'blocked';
             if (condonationEnabled && condonationAmount != null && Number(condonationAmount) > 0 && !condonationPaid) {
                 eligibilityStatus = 'blocked';
@@ -1476,6 +1626,7 @@ class SdmsService {
 
         let override = null;
         if (this.dueOverrideRepo) {
+            await this.ensureDueOverrideTable();
             const lookupId = sdmsStudent?.id ?? studentId;
             const lookupPin = sdmsStudent?.pinNo ?? pinNo;
             const lookupAdm = sdmsStudent?.admissionNumber ?? admissionNumber;
@@ -1582,8 +1733,8 @@ class SdmsService {
         };
     }
 }
-function createSdmsService(dataSource, dueOverrideRepo = null) {
-    return new SdmsService(dataSource.getRepository(SdmsCollege), dataSource.getRepository(SdmsCourse), dataSource.getRepository(SdmsCourseBranch), dataSource.getRepository(SdmsAcademicYear), dataSource.getRepository(SdmsBranchAcademicYear), dataSource.getRepository(SdmsSemester), dataSource.getRepository(SdmsStudent), dataSource.getRepository(SdmsStudentSection), dataSource.getRepository(SdmsStudentCredentials), dataSource, dueOverrideRepo);
+function createSdmsService(dataSource) {
+    return new SdmsService(dataSource.getRepository(SdmsCollege), dataSource.getRepository(SdmsCourse), dataSource.getRepository(SdmsCourseBranch), dataSource.getRepository(SdmsAcademicYear), dataSource.getRepository(SdmsBranchAcademicYear), dataSource.getRepository(SdmsSemester), dataSource.getRepository(SdmsStudent), dataSource.getRepository(SdmsStudentSection), dataSource.getRepository(SdmsStudentCredentials), dataSource, dataSource.getRepository(DueManagementOverride));
 }
 
 module.exports = { createSdmsService };

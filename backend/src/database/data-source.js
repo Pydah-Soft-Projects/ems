@@ -68,7 +68,6 @@ const { StudentMark } = require('../exam/schemas/student-mark.schema');
 const { InternalMarksLock } = require('../exam/schemas/internal-marks-lock.schema');
 const { SeatingRoom } = require('../seating/schemas/seating-room.schema');
 const { SeatingPlan } = require('../seating/schemas/seating-plan.schema');
-const { DueManagementOverride } = require('../sdms/entities/due-override.entity');
 
 const entities = [
   Regulation,
@@ -105,7 +104,6 @@ const entities = [
   RevaluationApplication,
   SeatingRoom,
   SeatingPlan,
-  DueManagementOverride,
 ];
 
 function createExamPortalDataSource() {

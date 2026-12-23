@@ -16,6 +16,7 @@ const {
   SdmsStudentCredentials,
 } = require('../sdms/entities/student-credentials.entity');
 const { SdmsEvent } = require('../sdms/entities/event.entity');
+const { DueManagementOverride } = require('../sdms/entities/due-override.entity');
 
 const sdmsEntities = [
   SdmsCollege,
@@ -28,6 +29,7 @@ const sdmsEntities = [
   SdmsStudentSection,
   SdmsStudentCredentials,
   SdmsEvent,
+  DueManagementOverride,
 ];
 
 function createStudentDataSource() {

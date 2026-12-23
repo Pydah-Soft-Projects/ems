@@ -87,7 +87,6 @@ const {
   RevaluationNotification,
   RevaluationApplication,
 } = require('../revaluation/schemas/revaluation-notification.schema');
-const { DueManagementOverride } = require('../sdms/entities/due-override.entity');
 
 function createSdmsStub() {
   const unavailable = async () => {
@@ -102,9 +101,8 @@ function createSdmsStub() {
 }
 
 function createServices(dataSource, studentDataSource) {
-  const dueOverrideRepo = dataSource.getRepository(DueManagementOverride);
   const sdms = studentDataSource
-    ? createSdmsService(studentDataSource, dueOverrideRepo)
+    ? createSdmsService(studentDataSource)
     : createSdmsStub();
 
   const users = new UsersService(
