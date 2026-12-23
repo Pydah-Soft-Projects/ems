@@ -90,6 +90,7 @@ const groupIconMap: Record<string, LucideIcon> = {
   'seating-plan': LayoutGrid,
   results: Trophy,
   finance: Wallet,
+  'due-management': Clock,
   administration: ShieldCheck,
 };
 

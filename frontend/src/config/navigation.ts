@@ -49,6 +49,7 @@ export type NavGroup = {
     | 'seating-plan'
     | 'results'
     | 'finance'
+    | 'due-management'
     | 'administration';
   /** When false, renders items directly without a collapsible dropdown header. */
   collapsible?: boolean;
@@ -288,13 +289,6 @@ export const navigation: NavGroup[] = [
         privilege: ['fees:reconcile', 'fees:read'],
       },
       {
-        href: '/dashboard/due-management',
-        label: 'Due Management',
-        description: 'Manage examination due status per student',
-        icon: 'due-management',
-        privilege: ['fees:read'],
-      },
-      {
         href: '/dashboard/reports',
         label: 'Payment Reports',
         description: 'Day / month wise paid students report',
@@ -307,6 +301,20 @@ export const navigation: NavGroup[] = [
         description: 'External paper setters & examiners directory',
         icon: 'professionals',
         privilege: 'professionals:read',
+      },
+    ],
+  },
+  {
+    title: 'Due Management',
+    icon: 'due-management',
+    collapsible: false,
+    items: [
+      {
+        href: '/dashboard/due-management',
+        label: 'Due Management',
+        description: 'SDMS fee status (Due, No Due, Permitted with date & reason)',
+        icon: 'due-management',
+        privilege: ['fees:read', 'students:read'],
       },
     ],
   },

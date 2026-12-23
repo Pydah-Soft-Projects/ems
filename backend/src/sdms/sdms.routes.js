@@ -267,6 +267,8 @@ function createSdmsRoutes(services) {
           section: req.query.section,
           admissionNumber: req.query.admissionNumber,
           pinNo: req.query.pinNo,
+          feeStatus: req.query.feeStatus,
+          excludeAdmissionCancelled: req.query.excludeAdmissionCancelled === 'true',
           search: req.query.search,
           page: parseOptionalInt(req.query.page),
           limit: parseOptionalInt(req.query.limit),
@@ -279,6 +281,27 @@ function createSdmsRoutes(services) {
     requirePrivilege('students:read'),
     asyncHandler(async (req, res) => {
       res.json(await sdms.getStudent(parseId(req.params.id)));
+    }),
+  );
+  router.get(
+    '/due-overrides',
+    requirePrivilege('fees:read', 'students:read'),
+    asyncHandler(async (_req, res) => {
+      res.json(await sdms.listDueOverrides());
+    }),
+  );
+  router.put(
+    '/due-overrides/student',
+    requirePrivilege('fees:read', 'fees:write', 'fees:collect'),
+    asyncHandler(async (req, res) => {
+      res.json(await sdms.saveDueOverride(req.body, req.user));
+    }),
+  );
+  router.post(
+    '/due-overrides/bulk',
+    requirePrivilege('fees:read', 'fees:write', 'fees:collect'),
+    asyncHandler(async (req, res) => {
+      res.json(await sdms.saveDueOverridesBulk(req.body?.items, req.user));
     }),
   );
   router.get(

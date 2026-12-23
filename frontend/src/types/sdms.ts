@@ -87,6 +87,9 @@ export interface SdmsStudent {
   currentYear: number;
   currentSemester: number;
   studentStatus: string | null;
+  feeStatus?: string | null;
+  permitEndingDate?: string | null;
+  permitRemarks?: string | null;
   studentMobile?: string | null;
   preferredMobileNumber?: string | null;
   email?: string | null;
@@ -139,6 +142,18 @@ export interface SdmsStudentListResponse {
   page: number;
   limit: number;
   totalPages: number;
+  feeStatusSummary?: {
+    noDue: number;
+    permitted: number;
+    due: number;
+    pending: number;
+  };
+  availableFilters?: {
+    colleges: string[];
+    courses: string[];
+    branches: string[];
+    sections: string[];
+  };
 }
 
 export interface SdmsStudentFilters {
@@ -151,7 +166,25 @@ export interface SdmsStudentFilters {
   section?: string;
   admissionNumber?: string;
   pinNo?: string;
+  feeStatus?: string;
+  excludeAdmissionCancelled?: boolean;
   search?: string;
   page?: number;
   limit?: number;
+}
+
+export interface SdmsDueOverrideRecord {
+  id: number;
+  studentId: number | null;
+  pinNo: string | null;
+  admissionNumber: string | null;
+  feeStatus: 'due' | 'no due' | 'permitted' | null;
+  permitEndingDate: string | null;
+  permitRemarks: string | null;
+  condonationEnabled: boolean;
+  condonationAmount: number | string | null;
+  condonationPaid: boolean;
+  updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
 }

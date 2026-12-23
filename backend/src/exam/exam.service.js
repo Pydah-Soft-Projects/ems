@@ -1322,6 +1322,15 @@ class ExamService {
                 blocked: hasOverdue,
             };
         };
+        if (typeof this.sdms?.evaluateStudentDueClearance === 'function') {
+            try {
+                const due = await this.sdms.evaluateStudentDueClearance(student);
+                return applyRestriction(due);
+            }
+            catch (err) {
+                log.error({ err, studentId: student?.id }, 'Due Management clearance check failed');
+            }
+        }
         if (!this.feeManagement?.getStudentDueClearance) {
             return applyRestriction({
                 blocked: false,

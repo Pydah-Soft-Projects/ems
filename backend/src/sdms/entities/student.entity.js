@@ -41,6 +41,17 @@ const SdmsStudent = new EntitySchema({
       name: 'student_status',
       nullable: true,
     },
+    feeStatus: {
+      type: 'varchar',
+      length: 20,
+      name: 'fee_status',
+      nullable: true,
+    },
+    studentData: {
+      type: 'longtext',
+      name: 'student_data',
+      nullable: true,
+    },
   },
   relations: {
     studentSection: {

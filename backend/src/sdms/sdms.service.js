@@ -32,7 +32,7 @@ function toDateOnly(value) {
 }
 
 class SdmsService {
-    constructor(collegeRepo, courseRepo, branchRepo, academicYearRepo, branchAcademicYearRepo, semesterRepo, studentRepo, studentSectionRepo, credentialsRepo, dataSource) {
+    constructor(collegeRepo, courseRepo, branchRepo, academicYearRepo, branchAcademicYearRepo, semesterRepo, studentRepo, studentSectionRepo, credentialsRepo, dataSource, dueOverrideRepo = null) {
         this.collegeRepo = collegeRepo;
         this.courseRepo = courseRepo;
         this.branchRepo = branchRepo;
@@ -43,6 +43,7 @@ class SdmsService {
         this.studentSectionRepo = studentSectionRepo;
         this.credentialsRepo = credentialsRepo;
         this.dataSource = dataSource;
+        this.dueOverrideRepo = dueOverrideRepo;
         this.studentPhotoColumn = undefined;
     }
     async getStatus() {
@@ -383,7 +384,7 @@ class SdmsService {
     }
     async listStudents(filters = {}) {
         const page = Math.max(filters.page ?? 1, 1);
-        const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+        const limit = Math.min(Math.max(filters.limit ?? 50, 1), 5000);
         const skip = (page - 1) * limit;
         const qb = this.studentRepo
             .createQueryBuilder('s')
@@ -400,6 +401,8 @@ class SdmsService {
             's.currentYear',
             's.currentSemester',
             's.studentStatus',
+            's.feeStatus',
+            's.studentData',
             's.studentMobile',
             's.preferredMobileNumber',
             's.email',
@@ -456,16 +459,127 @@ class SdmsService {
         if (filters.pinNo) {
             qb.andWhere('s.pin_no LIKE :pinNo', { pinNo: `%${filters.pinNo}%` });
         }
+        if (filters.feeStatus) {
+            qb.andWhere('LOWER(s.fee_status) = LOWER(:feeStatus)', {
+                feeStatus: String(filters.feeStatus).trim(),
+            });
+        }
+        if (filters.excludeAdmissionCancelled) {
+            qb.andWhere("(s.student_status IS NULL OR LOWER(TRIM(s.student_status)) != 'admission cancelled')");
+        }
         if (filters.search) {
             qb.andWhere('(s.student_name LIKE :search OR s.pin_no LIKE :search OR s.admission_number LIKE :search)', { search: `%${filters.search}%` });
         }
-        const [items, total] = await qb.skip(skip).take(limit).getManyAndCount();
+        const summaryRows = await qb
+            .clone()
+            .select('LOWER(COALESCE(s.fee_status, \'\'))', 'feeStatus')
+            .addSelect('COUNT(*)', 'cnt')
+            .groupBy('LOWER(COALESCE(s.fee_status, \'\'))')
+            .getRawMany();
+        const feeStatusSummary = {
+            noDue: 0,
+            permitted: 0,
+            due: 0,
+            pending: 0,
+        };
+        for (const r of summaryRows) {
+            const key = String(r.feeStatus || '').trim().toLowerCase();
+            const count = Number(r.cnt) || 0;
+            if (key === 'no due')
+                feeStatusSummary.noDue += count;
+            else if (key === 'permitted')
+                feeStatusSummary.permitted += count;
+            else if (key === 'due')
+                feeStatusSummary.due += count;
+            else
+                feeStatusSummary.pending += count;
+        }
+        const [rawItems, total] = await qb.skip(skip).take(limit).getManyAndCount();
+        const items = rawItems.map((row) => {
+            let permitEndingDate = null;
+            let permitRemarks = null;
+            if (row.studentData) {
+                try {
+                    const parsed = JSON.parse(row.studentData);
+                    permitEndingDate =
+                        parsed.permit_ending_date ||
+                        parsed['Permit Ending Date'] ||
+                        null;
+                    permitRemarks =
+                        parsed.permit_remarks ||
+                        parsed['Permit Remarks'] ||
+                        null;
+                }
+                catch {
+                    // ignore malformed student_data JSON
+                }
+            }
+            const { studentData: _omit, ...rest } = row;
+            return {
+                ...rest,
+                permitEndingDate,
+                permitRemarks,
+            };
+        });
+        const collegeEntities = await this.listColleges(true);
+        const selectedCollegeObj = filters.college
+            ? collegeEntities.find((c) => c.name === filters.college)
+            : null;
+        const courseEntities = await this.listCourses(
+            selectedCollegeObj ? selectedCollegeObj.id : undefined,
+            true,
+        );
+        const selectedCourseObj = filters.course
+            ? courseEntities.find((c) => c.name === filters.course)
+            : null;
+        const branchEntities = selectedCourseObj
+            ? await this.listBranches(selectedCourseObj.id, true)
+            : filters.college
+              ? (
+                    await Promise.all(
+                        courseEntities.map((c) => this.listBranches(c.id, true)),
+                    )
+                ).flat()
+              : [];
+        const baseFilterQb = this.studentRepo.createQueryBuilder('sf');
+        if (filters.excludeAdmissionCancelled) {
+            baseFilterQb.andWhere("(sf.student_status IS NULL OR LOWER(TRIM(sf.student_status)) != 'admission cancelled')");
+        }
+        const sectionQb = baseFilterQb
+            .clone()
+            .select('DISTINCT sf.section', 'val')
+            .andWhere("sf.section IS NOT NULL AND sf.section != ''")
+            .orderBy('sf.section', 'ASC');
+        if (filters.college) {
+            sectionQb.andWhere('sf.college = :college', { college: filters.college });
+        }
+        if (filters.course) {
+            sectionQb.andWhere('sf.course = :course', { course: filters.course });
+        }
+        if (filters.branch) {
+            sectionQb.andWhere('sf.branch = :branch', { branch: filters.branch });
+        }
+        if (filters.currentYear) {
+            sectionQb.andWhere('sf.current_year = :currentYear', { currentYear: filters.currentYear });
+        }
+        if (filters.currentSemester) {
+            sectionQb.andWhere('sf.current_semester = :currentSemester', { currentSemester: filters.currentSemester });
+        }
+        const sectionRows = await sectionQb.getRawMany();
+        const availableFilters = {
+            colleges: [...new Set(collegeEntities.map((c) => c.name))].sort(),
+            courses: [...new Set(courseEntities.map((c) => c.name))].sort(),
+            branches: [...new Set(branchEntities.map((b) => b.name))].sort(),
+            sections: sectionRows.map((r) => r.val),
+        };
         return {
             items,
             total,
             page,
             limit,
             totalPages: Math.ceil(total / limit) || 1,
+            feeStatusSummary,
+            availableFilters,
         };
     }
     async findStudentByPin(pinNo) {
@@ -1105,9 +1219,418 @@ class SdmsService {
             created: events.length,
         };
     }
+
+    async listDueOverrides() {
+        if (!this.dueOverrideRepo)
+            return [];
+        return this.dueOverrideRepo.find();
+    }
+
+    async saveDueOverride(payload = {}, user = null) {
+        if (!this.dueOverrideRepo) {
+            throw AppError.badRequest('Due override repository not configured');
+        }
+        const studentId =
+            payload.studentId !== undefined && payload.studentId !== null && payload.studentId !== ''
+                ? Number(payload.studentId)
+                : null;
+        const pinNo = payload.pinNo ? String(payload.pinNo).trim() : null;
+        const admissionNumber = payload.admissionNumber ? String(payload.admissionNumber).trim() : null;
+        if (!studentId && !pinNo && !admissionNumber) {
+            throw AppError.badRequest('studentId, pinNo, or admissionNumber is required');
+        }
+
+        let existing = null;
+        if (studentId) {
+            existing = await this.dueOverrideRepo.findOne({ where: { studentId } });
+        }
+        if (!existing && pinNo) {
+            existing = await this.dueOverrideRepo.findOne({ where: { pinNo } });
+        }
+        if (!existing && admissionNumber) {
+            existing = await this.dueOverrideRepo.findOne({ where: { admissionNumber } });
+        }
+
+        const feeStatus =
+            payload.feeStatus !== undefined
+                ? payload.feeStatus
+                    ? String(payload.feeStatus).trim().toLowerCase()
+                    : null
+                : existing?.feeStatus ?? null;
+        const permitEndingDate =
+            payload.permitEndingDate !== undefined
+                ? payload.permitEndingDate
+                    ? String(payload.permitEndingDate).trim()
+                    : null
+                : existing?.permitEndingDate ?? null;
+        const permitRemarks =
+            payload.permitRemarks !== undefined
+                ? payload.permitRemarks
+                    ? String(payload.permitRemarks).trim()
+                    : null
+                : existing?.permitRemarks ?? null;
+        const condonationEnabled =
+            payload.condonationEnabled !== undefined
+                ? Boolean(payload.condonationEnabled)
+                : Boolean(existing?.condonationEnabled);
+        const condonationAmount = condonationEnabled
+            ? payload.condonationAmount !== undefined && payload.condonationAmount !== null && payload.condonationAmount !== ''
+                ? Number(payload.condonationAmount)
+                : existing?.condonationAmount ?? null
+            : null;
+        const condonationPaid = condonationEnabled
+            ? payload.condonationPaid !== undefined
+                ? Boolean(payload.condonationPaid)
+                : Boolean(existing?.condonationPaid)
+            : false;
+
+        const updatedBy = user?.email || user?.name || null;
+
+        // Compute and persist eligibilityStatus ('eligible' | 'blocked')
+        let effectiveFeeStatus = feeStatus;
+        let effectivePermitDate = permitEndingDate;
+        if (!effectiveFeeStatus && (studentId || pinNo || admissionNumber)) {
+            const sdmsLookup = studentId
+                ? await this.studentRepo.findOne({ where: { id: studentId }, select: ['feeStatus', 'studentData'] })
+                : pinNo
+                  ? await this.studentRepo.findOne({ where: { pinNo }, select: ['feeStatus', 'studentData'] })
+                  : await this.studentRepo.findOne({ where: { admissionNumber }, select: ['feeStatus', 'studentData'] });
+            if (sdmsLookup) {
+                effectiveFeeStatus = sdmsLookup.feeStatus || null;
+                if (!effectivePermitDate && sdmsLookup.studentData) {
+                    try {
+                        const parsed = JSON.parse(sdmsLookup.studentData);
+                        effectivePermitDate = parsed.permit_ending_date || parsed['Permit Ending Date'] || null;
+                    }
+                    catch {
+                        // ignore
+                    }
+                }
+            }
+        }
+        const today = new Date().toISOString().slice(0, 10);
+        const normalizedFee = String(effectiveFeeStatus || '').trim().toLowerCase();
+        let eligibilityStatus = 'blocked';
+        if (condonationEnabled && condonationAmount != null && Number(condonationAmount) > 0 && !condonationPaid) {
+            eligibilityStatus = 'blocked';
+        }
+        else if (normalizedFee === 'no due') {
+            eligibilityStatus = 'eligible';
+        }
+        else if (normalizedFee === 'permitted') {
+            eligibilityStatus = !effectivePermitDate || effectivePermitDate >= today ? 'eligible' : 'blocked';
+        }
+
+        if (existing) {
+            existing.studentId = studentId ?? existing.studentId;
+            existing.pinNo = pinNo ?? existing.pinNo;
+            existing.admissionNumber = admissionNumber ?? existing.admissionNumber;
+            existing.feeStatus = feeStatus;
+            existing.permitEndingDate = permitEndingDate;
+            existing.permitRemarks = permitRemarks;
+            existing.condonationEnabled = condonationEnabled;
+            existing.condonationAmount = condonationAmount;
+            existing.condonationPaid = condonationPaid;
+            existing.eligibilityStatus = eligibilityStatus;
+            existing.updatedBy = updatedBy;
+            return this.dueOverrideRepo.save(existing);
+        }
+
+        const created = this.dueOverrideRepo.create({
+            studentId,
+            pinNo,
+            admissionNumber,
+            feeStatus,
+            permitEndingDate,
+            permitRemarks,
+            condonationEnabled,
+            condonationAmount,
+            condonationPaid,
+            eligibilityStatus,
+            updatedBy,
+        });
+        return this.dueOverrideRepo.save(created);
+    }
+
+    async saveDueOverridesBulk(items = [], user = null) {
+        if (!this.dueOverrideRepo) {
+            throw AppError.badRequest('Due override repository not configured');
+        }
+        if (!Array.isArray(items)) {
+            throw AppError.badRequest('items array is required');
+        }
+        if (items.length === 0)
+            return [];
+
+        const updatedBy = user?.email || user?.name || null;
+        const today = new Date().toISOString().slice(0, 10);
+
+        const studentIds = items
+            .map((it) => (it.studentId != null && it.studentId !== '' ? Number(it.studentId) : null))
+            .filter((id) => Number.isInteger(id) && id > 0);
+
+        const existingByStudentId = new Map();
+        if (studentIds.length > 0) {
+            const existingRows = await this.dueOverrideRepo.find({
+                where: { studentId: In(studentIds) },
+            });
+            for (const row of existingRows) {
+                if (row.studentId != null) {
+                    existingByStudentId.set(Number(row.studentId), row);
+                }
+            }
+        }
+
+        const toSave = [];
+        for (const payload of items) {
+            const studentId =
+                payload.studentId !== undefined && payload.studentId !== null && payload.studentId !== ''
+                    ? Number(payload.studentId)
+                    : null;
+            const pinNo = payload.pinNo ? String(payload.pinNo).trim() : null;
+            const admissionNumber = payload.admissionNumber ? String(payload.admissionNumber).trim() : null;
+            if (!studentId && !pinNo && !admissionNumber)
+                continue;
+
+            const existing = studentId ? existingByStudentId.get(studentId) : null;
+            const feeStatus =
+                payload.feeStatus !== undefined
+                    ? payload.feeStatus
+                        ? String(payload.feeStatus).trim().toLowerCase()
+                        : null
+                    : existing?.feeStatus ?? null;
+            const permitEndingDate =
+                payload.permitEndingDate !== undefined
+                    ? payload.permitEndingDate
+                        ? String(payload.permitEndingDate).trim()
+                        : null
+                    : existing?.permitEndingDate ?? null;
+            const permitRemarks =
+                payload.permitRemarks !== undefined
+                    ? payload.permitRemarks
+                        ? String(payload.permitRemarks).trim()
+                        : null
+                    : existing?.permitRemarks ?? null;
+            const condonationEnabled =
+                payload.condonationEnabled !== undefined
+                    ? Boolean(payload.condonationEnabled)
+                    : Boolean(existing?.condonationEnabled);
+            const condonationAmount = condonationEnabled
+                ? payload.condonationAmount !== undefined &&
+                  payload.condonationAmount !== null &&
+                  payload.condonationAmount !== ''
+                    ? Number(payload.condonationAmount)
+                    : existing?.condonationAmount ?? null
+                : null;
+            const condonationPaid = condonationEnabled
+                ? payload.condonationPaid !== undefined
+                    ? Boolean(payload.condonationPaid)
+                    : Boolean(existing?.condonationPaid)
+                : false;
+
+            const normalizedFee = String(feeStatus || '').trim().toLowerCase();
+            let eligibilityStatus = 'blocked';
+            if (condonationEnabled && condonationAmount != null && Number(condonationAmount) > 0 && !condonationPaid) {
+                eligibilityStatus = 'blocked';
+            }
+            else if (normalizedFee === 'no due') {
+                eligibilityStatus = 'eligible';
+            }
+            else if (normalizedFee === 'permitted') {
+                eligibilityStatus = !permitEndingDate || permitEndingDate >= today ? 'eligible' : 'blocked';
+            }
+
+            if (existing) {
+                existing.studentId = studentId ?? existing.studentId;
+                existing.pinNo = pinNo ?? existing.pinNo;
+                existing.admissionNumber = admissionNumber ?? existing.admissionNumber;
+                existing.feeStatus = feeStatus;
+                existing.permitEndingDate = permitEndingDate;
+                existing.permitRemarks = permitRemarks;
+                existing.condonationEnabled = condonationEnabled;
+                existing.condonationAmount = condonationAmount;
+                existing.condonationPaid = condonationPaid;
+                existing.eligibilityStatus = eligibilityStatus;
+                existing.updatedBy = updatedBy;
+                toSave.push(existing);
+            }
+            else {
+                toSave.push(
+                    this.dueOverrideRepo.create({
+                        studentId,
+                        pinNo,
+                        admissionNumber,
+                        feeStatus,
+                        permitEndingDate,
+                        permitRemarks,
+                        condonationEnabled,
+                        condonationAmount,
+                        condonationPaid,
+                        eligibilityStatus,
+                        updatedBy,
+                    }),
+                );
+            }
+        }
+
+        const saved = [];
+        for (let i = 0; i < toSave.length; i += 200) {
+            const chunk = toSave.slice(i, i + 200);
+            const res = await this.dueOverrideRepo.save(chunk);
+            saved.push(...res);
+        }
+        return saved;
+    }
+
+    async evaluateStudentDueClearance(student) {
+        const asOf = new Date().toISOString().slice(0, 10);
+        const studentId = student?.id ? Number(student.id) : null;
+        const pinNo = String(student?.pinNo || student?.rollNumber || '').trim() || null;
+        const admissionNumber = String(student?.admissionNumber || '').trim() || null;
+
+        let sdmsStudent = null;
+        if (studentId) {
+            sdmsStudent = await this.studentRepo.findOne({
+                where: { id: studentId },
+                select: ['id', 'pinNo', 'admissionNumber', 'feeStatus', 'studentData'],
+            });
+        }
+        if (!sdmsStudent && pinNo) {
+            sdmsStudent = await this.studentRepo.findOne({
+                where: { pinNo },
+                select: ['id', 'pinNo', 'admissionNumber', 'feeStatus', 'studentData'],
+            });
+        }
+        if (!sdmsStudent && admissionNumber) {
+            sdmsStudent = await this.studentRepo.findOne({
+                where: { admissionNumber },
+                select: ['id', 'pinNo', 'admissionNumber', 'feeStatus', 'studentData'],
+            });
+        }
+
+        let sdmsPermitDate = null;
+        let sdmsPermitRemarks = null;
+        if (sdmsStudent?.studentData) {
+            try {
+                const parsed = JSON.parse(sdmsStudent.studentData);
+                sdmsPermitDate = parsed.permit_ending_date || parsed['Permit Ending Date'] || null;
+                sdmsPermitRemarks = parsed.permit_remarks || parsed['Permit Remarks'] || null;
+            }
+            catch {
+                // ignore malformed student_data
+            }
+        }
+
+        let override = null;
+        if (this.dueOverrideRepo) {
+            const lookupId = sdmsStudent?.id ?? studentId;
+            const lookupPin = sdmsStudent?.pinNo ?? pinNo;
+            const lookupAdm = sdmsStudent?.admissionNumber ?? admissionNumber;
+            if (lookupId) {
+                override = await this.dueOverrideRepo.findOne({ where: { studentId: lookupId } });
+            }
+            if (!override && lookupPin) {
+                override = await this.dueOverrideRepo.findOne({ where: { pinNo: lookupPin } });
+            }
+            if (!override && lookupAdm) {
+                override = await this.dueOverrideRepo.findOne({ where: { admissionNumber: lookupAdm } });
+            }
+        }
+
+        // 1) Check Condonation first: if enabled with amount > 0 and Not Paid => Blocked
+        if (
+            override?.condonationEnabled &&
+            override.condonationAmount !== null &&
+            override.condonationAmount !== undefined &&
+            Number(override.condonationAmount) > 0 &&
+            !override.condonationPaid
+        ) {
+            const amt = Number(override.condonationAmount);
+            return {
+                blocked: true,
+                canApply: false,
+                asOfDate: asOf,
+                totalDue: amt,
+                currency: 'INR',
+                byHead: [{ feeHeadId: 0, feeHeadName: 'Condonation Fee (Not Paid)', due: amt }],
+                byTerm: [],
+                message: `Condonation fee of ₹${amt.toLocaleString('en-IN')} is Not Paid. Mark Paid in Due Management before applying.`,
+                verification: { matched: true, notes: ['due_management_condonation_unpaid'] },
+                skipped: false,
+            };
+        }
+
+        // 2) Check Fee Status (Due Management Override takes precedence over SDMS fee_status)
+        const effectiveStatus = String(override?.feeStatus ?? sdmsStudent?.feeStatus ?? '')
+            .trim()
+            .toLowerCase();
+        const effectivePermitDate = override?.permitEndingDate ?? sdmsPermitDate;
+        const effectivePermitRemarks = override?.permitRemarks ?? sdmsPermitRemarks;
+
+        if (effectiveStatus === 'no due') {
+            return {
+                blocked: false,
+                canApply: true,
+                asOfDate: asOf,
+                totalDue: 0,
+                currency: 'INR',
+                byHead: [],
+                byTerm: [],
+                message: 'No overdue fee dues (Due Management: No Due).',
+                verification: { matched: true, notes: ['due_management_no_due'] },
+                skipped: false,
+            };
+        }
+
+        if (effectiveStatus === 'permitted') {
+            const isExpired = Boolean(effectivePermitDate && effectivePermitDate < asOf);
+            if (!isExpired) {
+                return {
+                    blocked: false,
+                    canApply: true,
+                    asOfDate: asOf,
+                    totalDue: 0,
+                    currency: 'INR',
+                    byHead: [],
+                    byTerm: [],
+                    message: effectivePermitDate
+                        ? `Permitted until ${effectivePermitDate}${effectivePermitRemarks ? ` (${effectivePermitRemarks})` : ''}.`
+                        : 'Permitted in Due Management.',
+                    verification: { matched: true, notes: ['due_management_permitted'] },
+                    skipped: false,
+                };
+            }
+            return {
+                blocked: true,
+                canApply: false,
+                asOfDate: asOf,
+                totalDue: 0,
+                currency: 'INR',
+                byHead: [],
+                byTerm: [],
+                message: `Fee permit expired on ${effectivePermitDate}. Update Permit or mark No Due in Due Management.`,
+                verification: { matched: true, notes: ['due_management_permit_expired'] },
+                skipped: false,
+            };
+        }
+
+        const statusLabel = effectiveStatus ? effectiveStatus.toUpperCase() : 'DUE';
+        return {
+            blocked: true,
+            canApply: false,
+            asOfDate: asOf,
+            totalDue: 0,
+            currency: 'INR',
+            byHead: [],
+            byTerm: [],
+            message: `Student fee status in Due Management is ${statusLabel}. Clear dues or mark Permitted in Due Management before applying.`,
+            verification: { matched: true, notes: [`due_management_${effectiveStatus || 'due'}`] },
+            skipped: false,
+        };
+    }
 }
-function createSdmsService(dataSource) {
-    return new SdmsService(dataSource.getRepository(SdmsCollege), dataSource.getRepository(SdmsCourse), dataSource.getRepository(SdmsCourseBranch), dataSource.getRepository(SdmsAcademicYear), dataSource.getRepository(SdmsBranchAcademicYear), dataSource.getRepository(SdmsSemester), dataSource.getRepository(SdmsStudent), dataSource.getRepository(SdmsStudentSection), dataSource.getRepository(SdmsStudentCredentials), dataSource);
+function createSdmsService(dataSource, dueOverrideRepo = null) {
+    return new SdmsService(dataSource.getRepository(SdmsCollege), dataSource.getRepository(SdmsCourse), dataSource.getRepository(SdmsCourseBranch), dataSource.getRepository(SdmsAcademicYear), dataSource.getRepository(SdmsBranchAcademicYear), dataSource.getRepository(SdmsSemester), dataSource.getRepository(SdmsStudent), dataSource.getRepository(SdmsStudentSection), dataSource.getRepository(SdmsStudentCredentials), dataSource, dueOverrideRepo);
 }
 
 module.exports = { createSdmsService };

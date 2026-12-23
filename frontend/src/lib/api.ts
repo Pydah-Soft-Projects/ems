@@ -86,6 +86,7 @@ import {
   SdmsStudent,
   SdmsEvent,
   SdmsStudentFilters,
+  SdmsDueOverrideRecord,
 } from '@/types/sdms';
 import {
   Professional,
@@ -680,6 +681,46 @@ export const api = {
 
   getSdmsStudent(id: number) {
     return request<SdmsStudent>(`/sdms/students/${id}`);
+  },
+
+  getDueOverrides() {
+    return request<SdmsDueOverrideRecord[]>('/sdms/due-overrides');
+  },
+
+  saveDueOverride(payload: {
+    studentId?: number | null;
+    pinNo?: string | null;
+    admissionNumber?: string | null;
+    feeStatus?: string | null;
+    permitEndingDate?: string | null;
+    permitRemarks?: string | null;
+    condonationEnabled?: boolean;
+    condonationAmount?: number | string | null;
+    condonationPaid?: boolean;
+  }) {
+    return request<SdmsDueOverrideRecord>('/sdms/due-overrides/student', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  saveDueOverridesBulk(
+    items: Array<{
+      studentId?: number | null;
+      pinNo?: string | null;
+      admissionNumber?: string | null;
+      feeStatus?: string | null;
+      permitEndingDate?: string | null;
+      permitRemarks?: string | null;
+      condonationEnabled?: boolean;
+      condonationAmount?: number | string | null;
+      condonationPaid?: boolean;
+    }>,
+  ) {
+    return request<SdmsDueOverrideRecord[]>('/sdms/due-overrides/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    });
   },
 
   getSdmsEvents(filters: {
