@@ -178,12 +178,10 @@ export interface SdmsDueOverrideRecord {
   studentId: number | null;
   pinNo: string | null;
   admissionNumber: string | null;
-  feeStatus: 'due' | 'no due' | 'permitted' | null;
-  permitEndingDate: string | null;
-  permitRemarks: string | null;
   condonationEnabled: boolean;
   condonationAmount: number | string | null;
   condonationPaid: boolean;
+  eligibilityStatus: 'eligible' | 'blocked' | null;
   updatedBy: string | null;
   createdAt: string;
   updatedAt: string;

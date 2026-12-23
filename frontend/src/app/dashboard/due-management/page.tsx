@@ -190,13 +190,6 @@ export default function DueManagementPage() {
         for (const rec of records) {
           if (rec.studentId == null) continue;
           const k = String(rec.studentId);
-          if (rec.feeStatus === 'due' || rec.feeStatus === 'no due' || rec.feeStatus === 'permitted') {
-            nextFeeOverrides[k] = {
-              feeStatus: rec.feeStatus,
-              permitEndingDate: rec.permitEndingDate || undefined,
-              permitRemarks: rec.permitRemarks || undefined,
-            };
-          }
           if (rec.condonationEnabled) {
             nextCondonations[k] = {
               enabled: true,
@@ -205,7 +198,6 @@ export default function DueManagementPage() {
             };
           }
         }
-        setFeeStatusOverrideMap((prev) => ({ ...prev, ...nextFeeOverrides }));
         setSavedCondonationMap((prev) => ({ ...prev, ...nextCondonations }));
         setCondonationMap((prev) => ({ ...prev, ...nextCondonations }));
       } catch {

@@ -1251,24 +1251,6 @@ class SdmsService {
             existing = await this.dueOverrideRepo.findOne({ where: { admissionNumber } });
         }
 
-        const feeStatus =
-            payload.feeStatus !== undefined
-                ? payload.feeStatus
-                    ? String(payload.feeStatus).trim().toLowerCase()
-                    : null
-                : existing?.feeStatus ?? null;
-        const permitEndingDate =
-            payload.permitEndingDate !== undefined
-                ? payload.permitEndingDate
-                    ? String(payload.permitEndingDate).trim()
-                    : null
-                : existing?.permitEndingDate ?? null;
-        const permitRemarks =
-            payload.permitRemarks !== undefined
-                ? payload.permitRemarks
-                    ? String(payload.permitRemarks).trim()
-                    : null
-                : existing?.permitRemarks ?? null;
         const condonationEnabled =
             payload.condonationEnabled !== undefined
                 ? Boolean(payload.condonationEnabled)
@@ -1286,9 +1268,9 @@ class SdmsService {
 
         const updatedBy = user?.email || user?.name || null;
 
-        // Compute and persist eligibilityStatus ('eligible' | 'blocked')
-        let effectiveFeeStatus = feeStatus;
-        let effectivePermitDate = permitEndingDate;
+        // Read SDMS direct fee_status & permit_ending_date to compute eligibilityStatus ('eligible' | 'blocked')
+        let effectiveFeeStatus = payload.feeStatus || null;
+        let effectivePermitDate = payload.permitEndingDate || null;
         if (!effectiveFeeStatus && (studentId || pinNo || admissionNumber)) {
             const sdmsLookup = studentId
                 ? await this.studentRepo.findOne({ where: { id: studentId }, select: ['feeStatus', 'studentData'] })
@@ -1325,9 +1307,6 @@ class SdmsService {
             existing.studentId = studentId ?? existing.studentId;
             existing.pinNo = pinNo ?? existing.pinNo;
             existing.admissionNumber = admissionNumber ?? existing.admissionNumber;
-            existing.feeStatus = feeStatus;
-            existing.permitEndingDate = permitEndingDate;
-            existing.permitRemarks = permitRemarks;
             existing.condonationEnabled = condonationEnabled;
             existing.condonationAmount = condonationAmount;
             existing.condonationPaid = condonationPaid;
@@ -1340,9 +1319,6 @@ class SdmsService {
             studentId,
             pinNo,
             admissionNumber,
-            feeStatus,
-            permitEndingDate,
-            permitRemarks,
             condonationEnabled,
             condonationAmount,
             condonationPaid,
@@ -1393,24 +1369,6 @@ class SdmsService {
                 continue;
 
             const existing = studentId ? existingByStudentId.get(studentId) : null;
-            const feeStatus =
-                payload.feeStatus !== undefined
-                    ? payload.feeStatus
-                        ? String(payload.feeStatus).trim().toLowerCase()
-                        : null
-                    : existing?.feeStatus ?? null;
-            const permitEndingDate =
-                payload.permitEndingDate !== undefined
-                    ? payload.permitEndingDate
-                        ? String(payload.permitEndingDate).trim()
-                        : null
-                    : existing?.permitEndingDate ?? null;
-            const permitRemarks =
-                payload.permitRemarks !== undefined
-                    ? payload.permitRemarks
-                        ? String(payload.permitRemarks).trim()
-                        : null
-                    : existing?.permitRemarks ?? null;
             const condonationEnabled =
                 payload.condonationEnabled !== undefined
                     ? Boolean(payload.condonationEnabled)
@@ -1428,7 +1386,8 @@ class SdmsService {
                     : Boolean(existing?.condonationPaid)
                 : false;
 
-            const normalizedFee = String(feeStatus || '').trim().toLowerCase();
+            const normalizedFee = String(payload.feeStatus || '').trim().toLowerCase();
+            const permitEndingDate = payload.permitEndingDate ? String(payload.permitEndingDate).trim() : null;
             let eligibilityStatus = 'blocked';
             if (condonationEnabled && condonationAmount != null && Number(condonationAmount) > 0 && !condonationPaid) {
                 eligibilityStatus = 'blocked';
@@ -1444,9 +1403,6 @@ class SdmsService {
                 existing.studentId = studentId ?? existing.studentId;
                 existing.pinNo = pinNo ?? existing.pinNo;
                 existing.admissionNumber = admissionNumber ?? existing.admissionNumber;
-                existing.feeStatus = feeStatus;
-                existing.permitEndingDate = permitEndingDate;
-                existing.permitRemarks = permitRemarks;
                 existing.condonationEnabled = condonationEnabled;
                 existing.condonationAmount = condonationAmount;
                 existing.condonationPaid = condonationPaid;
@@ -1460,9 +1416,6 @@ class SdmsService {
                         studentId,
                         pinNo,
                         admissionNumber,
-                        feeStatus,
-                        permitEndingDate,
-                        permitRemarks,
                         condonationEnabled,
                         condonationAmount,
                         condonationPaid,
@@ -1560,12 +1513,12 @@ class SdmsService {
             };
         }
 
-        // 2) Check Fee Status (Due Management Override takes precedence over SDMS fee_status)
-        const effectiveStatus = String(override?.feeStatus ?? sdmsStudent?.feeStatus ?? '')
+        // 2) Check SDMS Fee Status directly
+        const effectiveStatus = String(sdmsStudent?.feeStatus ?? '')
             .trim()
             .toLowerCase();
-        const effectivePermitDate = override?.permitEndingDate ?? sdmsPermitDate;
-        const effectivePermitRemarks = override?.permitRemarks ?? sdmsPermitRemarks;
+        const effectivePermitDate = sdmsPermitDate;
+        const effectivePermitRemarks = sdmsPermitRemarks;
 
         if (effectiveStatus === 'no due') {
             return {
