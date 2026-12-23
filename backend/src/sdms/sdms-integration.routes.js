@@ -5,6 +5,11 @@ const { config } = require('../config');
 const { asyncHandler } = require('../common/asyncHandler');
 const { AppError } = require('../common/errors');
 
+function normalizeExamType(value) {
+  const normalized = String(value ?? '').trim().toLowerCase();
+  return normalized || undefined;
+}
+
 function requireSdmsApiKey(req, _res, next) {
   const configuredKey = String(
     config.sdmsIntegration?.apiKey || process.env.SDMS_API_KEY || '',
@@ -74,7 +79,7 @@ function createSdmsIntegrationRoutes(services) {
             .filter((n) => Number.isFinite(n) && n > 0)
         : undefined;
       const examType = req.query.examType
-        ? String(req.query.examType).trim().toUpperCase()
+        ? normalizeExamType(req.query.examType)
         : undefined;
       const asOf = req.query.asOf ? String(req.query.asOf) : undefined;
 
@@ -105,7 +110,7 @@ function createSdmsIntegrationRoutes(services) {
             .filter((n) => Number.isFinite(n) && n > 0)
         : undefined;
       const examType = req.body?.examType
-        ? String(req.body.examType).trim().toUpperCase()
+        ? normalizeExamType(req.body.examType)
         : undefined;
       res.status(201).json(
         await services.exam.applyForExamFromSdms(
@@ -125,4 +130,4 @@ function createSdmsIntegrationRoutes(services) {
   return router;
 }
 
-module.exports = { createSdmsIntegrationRoutes };
+module.exports = { createSdmsIntegrationRoutes, normalizeExamType };
