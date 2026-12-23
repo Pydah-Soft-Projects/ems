@@ -6,8 +6,6 @@ import { Button } from '@/components/ui/Button';
 import { StudentExamDetail, ExamType } from '@/types/exam';
 import { SdmsStudent } from '@/types/sdms';
 import { money } from './money';
-import { can } from '@/lib/permissions';
-import { getStoredUser } from '@/lib/auth';
 
 interface StaffApplyModalProps {
   open: boolean;
@@ -39,9 +37,6 @@ export function StaffApplyModal({
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [declaration, setDeclaration] = useState(false);
   const [consent, setConsent] = useState(false);
-  const [overrideDues, setOverrideDues] = useState(false);
-  const staffUser = getStoredUser();
-  const canOverrideDues = can(staffUser, 'fees:due_override');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -170,12 +165,11 @@ export function StaffApplyModal({
     }
     if (
       detail?.dueClearance?.restrictionEnabled !== false &&
-      (detail?.dueClearance?.hasOverdue || detail?.dueClearance?.blocked) &&
-      !(canOverrideDues && overrideDues)
+      (detail?.dueClearance?.hasOverdue || detail?.dueClearance?.blocked)
     ) {
       setError(
         detail.dueClearance.message ||
-          'Student has overdue fee dues. Clear dues or use override privilege.',
+          'Student has overdue fee dues. Clear dues in Due Management before applying.',
       );
       return;
     }
@@ -187,7 +181,6 @@ export function StaffApplyModal({
         selectedSubjectIds: [...selected],
         declarationAccepted: true,
         consentAccepted: true,
-        overrideDues: canOverrideDues && overrideDues,
       });
       onApplied();
     } catch (err) {
@@ -263,22 +256,7 @@ export function StaffApplyModal({
                     ))}
                   </ul>
                 ) : null}
-                {canOverrideDues &&
-                detail.dueClearance.restrictionEnabled !== false ? (
-                  <label className="mt-3 flex items-start gap-2 text-sm text-amber-950">
-                    <input
-                      type="checkbox"
-                      className="mt-1"
-                      checked={overrideDues}
-                      onChange={(e) => setOverrideDues(e.target.checked)}
-                    />
-                    <span>
-                      Override dues and allow this application (requires
-                      fees:due_override)
-                    </span>
-                  </label>
-                ) : detail.dueClearance.restrictionEnabled !== false &&
-                  !canOverrideDues ? (
+                {detail.dueClearance.restrictionEnabled !== false ? (
                   <p className="mt-2 text-xs text-amber-800">
                     Application is blocked until dues are cleared.
                   </p>
@@ -476,14 +454,12 @@ export function StaffApplyModal({
                   submitting ||
                   !(detail.openTypes?.length ?? 0) ||
                   !enrollType ||
-                  (detail.canApply === false &&
-                    !(canOverrideDues && overrideDues))
+                  detail.canApply === false
                 }
               >
                 {submitting
                   ? 'Submitting…'
-                  : detail.canApply === false &&
-                      !(canOverrideDues && overrideDues)
+                  : detail.canApply === false
                     ? 'Clear dues to apply'
                     : 'Submit application'}
               </Button>
