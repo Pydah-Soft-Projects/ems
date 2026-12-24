@@ -1255,8 +1255,9 @@ class SdmsService {
      * Sync fee status and permit details directly onto the SDMS `students` row
      * and record an `UPDATE_FEE_STATUS` entry in SDMS `audit_logs`.
      */
-    async syncSdmsStudentFeeStatus(sdmsLookup, nextStatus, permitEndingDate, permitRemarks, updatedBy = null) {
+    async syncSdmsStudentFeeStatus(sdmsLookup, nextStatus, permitEndingDate, permitRemarks, actor = null) {
         if (!sdmsLookup) return;
+        const previousStatus = sdmsLookup.feeStatus || null;
         let parsedData = {};
         if (sdmsLookup.studentData) {
             try {
@@ -1305,11 +1306,34 @@ class SdmsService {
 
         if (this.dataSource) {
             try {
+                const actorName =
+                    typeof actor === 'string'
+                        ? actor
+                        : actor?.fullName || actor?.name || actor?.username || actor?.email || null;
+                const actorEmail =
+                    typeof actor === 'string'
+                        ? (actor.includes('@') ? actor : null)
+                        : actor?.email || null;
+                const actorRole =
+                    typeof actor === 'object' && actor
+                        ? actor.emsRoleName || actor.role || null
+                        : null;
+                const updatedByLabel =
+                    actorName && actorEmail && actorName !== actorEmail
+                        ? `${actorName} (${actorEmail})`
+                        : actorName || actorEmail || null;
+
                 const entityId = sdmsLookup.admissionNumber || sdmsLookup.pinNo || String(sdmsLookup.id);
                 const details = JSON.stringify({
                     source: 'ems_portal',
+                    portal: 'EMS',
+                    portal_label: 'EMS Portal',
                     fee_status: nextStatus,
-                    updated_by: updatedBy,
+                    previous_fee_status: previousStatus,
+                    updated_by: updatedByLabel,
+                    updated_by_name: actorName,
+                    updated_by_email: actorEmail,
+                    updated_by_role: actorRole,
                     permit_ending_date: pDate,
                     permit_remarks: pReason,
                 });
@@ -1365,7 +1389,7 @@ class SdmsService {
                 : Boolean(existing?.condonationPaid)
             : false;
 
-        const updatedBy = user?.email || user?.name || null;
+        const updatedBy = user?.fullName || user?.name || user?.email || user?.username || null;
 
         // If feeStatus is explicitly changed from Due Management, update SDMS students table directly
         let sdmsLookup = null;
@@ -1384,7 +1408,7 @@ class SdmsService {
                 nextStatus,
                 payload.permitEndingDate,
                 payload.permitRemarks,
-                updatedBy,
+                user || updatedBy,
             );
         }
 
@@ -1449,7 +1473,7 @@ class SdmsService {
         if (items.length === 0)
             return [];
 
-        const updatedBy = user?.email || user?.name || null;
+        const updatedBy = user?.fullName || user?.name || user?.email || user?.username || null;
         const today = new Date().toISOString().slice(0, 10);
 
         const studentIds = items
@@ -1504,7 +1528,7 @@ class SdmsService {
                         nextStatus,
                         payload.permitEndingDate,
                         payload.permitRemarks,
-                        updatedBy,
+                        user || updatedBy,
                     );
                 }
             }
