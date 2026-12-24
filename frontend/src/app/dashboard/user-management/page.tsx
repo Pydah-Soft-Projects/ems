@@ -352,6 +352,8 @@ export default function UserManagementPage() {
     }
   }, []);
 
+  const [scopeModalUser, setScopeModalUser] = useState<EmsUser | null>(null);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -1071,6 +1073,28 @@ export default function UserManagementPage() {
     userSearch,
   ]);
 
+  const roleStats = useMemo(() => {
+    const counts = new Map<number, { total: number; active: number }>();
+    for (const u of users) {
+      const rId = u.role?.id ?? u.roleId;
+      if (!rId) continue;
+      const cur = counts.get(rId) ?? { total: 0, active: 0 };
+      cur.total += 1;
+      if (u.isActive !== false) cur.active += 1;
+      counts.set(rId, cur);
+    }
+    return roles.map((role) => {
+      const c = counts.get(role.id) ?? { total: 0, active: 0 };
+      return {
+        id: role.id,
+        name: role.name,
+        isSystemSuperAdmin: role.isSystemSuperAdmin,
+        total: c.total,
+        active: c.active,
+      };
+    });
+  }, [users, roles]);
+
   function applyRoleTemplate(roleId: number | '') {
     setSelectedRoleId(roleId);
     if (!roleId) {
@@ -1109,49 +1133,65 @@ export default function UserManagementPage() {
 
   return (
     <div className="space-y-5">
-      <PageHeader
-        title="User management"
-        description="Create EMS roles as privilege templates, then provision HRMS people with their own editable privilege set. Runtime access uses each user's privileges."
-      />
+      <PageHeader title="User management" />
 
       {error ? <Alert tone="danger">{error}</Alert> : null}
 
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => setTab('users')}
-          className={`rounded-full px-4 py-1.5 text-sm font-semibold ${
-            tab === 'users'
-              ? 'bg-[var(--primary)] text-white'
-              : 'bg-white border border-[var(--border)] text-slate-700'
-          }`}
-        >
-          Users ({users.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('roles')}
-          className={`rounded-full px-4 py-1.5 text-sm font-semibold ${
-            tab === 'roles'
-              ? 'bg-[var(--primary)] text-white'
-              : 'bg-white border border-[var(--border)] text-slate-700'
-          }`}
-        >
-          Roles ({roles.length})
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setTab('users')}
+            className={`rounded-full px-4 py-1.5 text-sm font-semibold transition ${
+              tab === 'users'
+                ? 'bg-[var(--primary)] text-white'
+                : 'bg-white border border-[var(--border)] text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Users ({users.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('roles')}
+            className={`rounded-full px-4 py-1.5 text-sm font-semibold transition ${
+              tab === 'roles'
+                ? 'bg-[var(--primary)] text-white'
+                : 'bg-white border border-[var(--border)] text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Roles ({roles.length})
+          </button>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {tab === 'users' && canWriteUsers ? (
+            <>
+              <Button type="button" onClick={() => openNewUser()}>
+                Add user from HRMS
+              </Button>
+              {canAssignSuper ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => openNewUser({ superOnly: true })}
+                >
+                  Add Super Admin
+                </Button>
+              ) : null}
+            </>
+          ) : null}
+          {tab === 'roles' && canWriteRoles ? (
+            <Button type="button" onClick={openNewRole}>
+              New role
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {loading ? (
         <LoadingBlock />
       ) : tab === 'roles' ? (
         <section className="space-y-3">
-          <div className="flex justify-end">
-            {canWriteRoles ? (
-              <Button type="button" onClick={openNewRole}>
-                New role
-              </Button>
-            ) : null}
-          </div>
           <div className="overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--border)] bg-white">
             <table className="w-full min-w-[640px] text-left text-sm">
               <thead className="bg-slate-50 text-xs uppercase text-[var(--muted)]">
@@ -1220,26 +1260,55 @@ export default function UserManagementPage() {
         </section>
       ) : (
         <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div />
-            <div className="flex flex-wrap gap-2">
-              {canWriteUsers ? (
-                <>
-                  <Button type="button" onClick={() => openNewUser()}>
-                    Add user from HRMS
-                  </Button>
-                  {canAssignSuper ? (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={() => openNewUser({ superOnly: true })}
-                    >
-                      Add Super Admin
-                    </Button>
-                  ) : null}
-                </>
-              ) : null}
-            </div>
+          {/* Role-based User Count Stats */}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <button
+              type="button"
+              onClick={() => setFilterRoleId('')}
+              className={`rounded-xl border p-3 text-left transition ${
+                filterRoleId === ''
+                  ? 'border-[var(--primary)] bg-[var(--primary)]/5 ring-1 ring-[var(--primary)]/20'
+                  : 'border-[var(--border)] bg-white hover:border-slate-300'
+              }`}
+            >
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                All Users
+              </p>
+              <p className="mt-1 text-2xl font-bold text-slate-900">
+                {users.length}
+              </p>
+              <p className="mt-0.5 text-[11px] text-emerald-700">
+                {users.filter((u) => u.isActive !== false).length} active
+              </p>
+            </button>
+            {roleStats.map((stat) => {
+              const selected = filterRoleId === stat.id;
+              return (
+                <button
+                  key={stat.id}
+                  type="button"
+                  onClick={() => setFilterRoleId(selected ? '' : stat.id)}
+                  className={`rounded-xl border p-3 text-left transition ${
+                    selected
+                      ? 'border-[var(--primary)] bg-[var(--primary)]/5 ring-1 ring-[var(--primary)]/20'
+                      : 'border-[var(--border)] bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <p className="truncate text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                    {stat.name}
+                  </p>
+                  <p className="mt-1 text-2xl font-bold text-slate-900">
+                    {stat.total}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[var(--muted)]">
+                    {stat.active} active
+                    {stat.total - stat.active > 0
+                      ? ` · ${stat.total - stat.active} inactive`
+                      : ''}
+                  </p>
+                </button>
+              );
+            })}
           </div>
 
           {/* Filters Bar */}
@@ -1446,44 +1515,44 @@ export default function UserManagementPage() {
                             }
 
                             return (
-                              <div className="flex flex-col gap-1.5 max-w-sm">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  {colNames.map((cn, i) => (
-                                    <span
-                                      key={i}
-                                      className="inline-flex items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-xs font-medium text-sky-900 shadow-2xs"
-                                      title={cn}
-                                    >
-                                      <span>🏛️</span>
-                                      <span className="font-semibold truncate max-w-[200px]">{cn}</span>
+                              <button
+                                type="button"
+                                onClick={() => setScopeModalUser(user)}
+                                className="group inline-flex max-w-[360px] flex-wrap items-center gap-1.5 rounded-lg border border-transparent p-1 text-left transition hover:border-slate-200 hover:bg-slate-50"
+                                title="Click to view full academic scope"
+                              >
+                                <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-900">
+                                  <span>🏛️</span>
+                                  <span className="max-w-[160px] truncate font-semibold">
+                                    {colNames[0]}
+                                  </span>
+                                  {colNames.length > 1 && (
+                                    <span className="rounded bg-sky-200/70 px-1 text-[10px] font-bold text-sky-900">
+                                      +{colNames.length - 1}
                                     </span>
-                                  ))}
-                                </div>
-                                {(crsNames.length > 0 || brNames.length > 0) && (
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    {crsNames.map((crsN, i) => (
-                                      <span
-                                        key={i}
-                                        className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-900"
-                                        title={crsN}
-                                      >
-                                        <span>🎓</span>
-                                        <span className="truncate max-w-[170px]">{crsN}</span>
-                                      </span>
-                                    ))}
-                                    {brNames.map((brN, i) => (
-                                      <span
-                                        key={i}
-                                        className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-900"
-                                        title={brN}
-                                      >
-                                        <span>🌿</span>
-                                        <span className="truncate max-w-[150px]">{brN}</span>
-                                      </span>
-                                    ))}
-                                  </div>
+                                  )}
+                                </span>
+                                {crsNames.length > 0 && (
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-900">
+                                    <span>🎓</span>
+                                    <span>
+                                      {crsNames.length === 1
+                                        ? crsNames[0]
+                                        : `${crsNames.length} courses`}
+                                    </span>
+                                  </span>
                                 )}
-                              </div>
+                                {brNames.length > 0 && (
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-900">
+                                    <span>🌿</span>
+                                    <span>
+                                      {brNames.length === 1
+                                        ? brNames[0]
+                                        : `${brNames.length} branches`}
+                                    </span>
+                                  </span>
+                                )}
+                              </button>
                             );
                           })()}
                         </td>
@@ -2670,6 +2739,127 @@ export default function UserManagementPage() {
                   {savingUser ? 'Saving…' : 'Create EMS user'}
                 </Button>
               </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Academic Scope Details Modal */}
+      {scopeModalUser ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          onClick={() => setScopeModalUser(null)}
+        >
+          <div
+            className="w-full max-w-lg overflow-hidden rounded-2xl border border-[var(--border)] bg-white shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border)] px-6 py-4">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Academic Scope
+                </h3>
+                <p className="text-xs text-[var(--muted)]">
+                  {scopeModalUser.fullName || scopeModalUser.email}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScopeModalUser(null)}
+                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="max-h-[65vh] space-y-4 overflow-y-auto px-6 py-5">
+              {(() => {
+                const colNames =
+                  scopeModalUser.collegeNames &&
+                  scopeModalUser.collegeNames.length > 0
+                    ? scopeModalUser.collegeNames
+                    : scopeModalUser.collegeName
+                      ? [scopeModalUser.collegeName]
+                      : [];
+                const crsNames =
+                  scopeModalUser.courseNames &&
+                  scopeModalUser.courseNames.length > 0
+                    ? scopeModalUser.courseNames
+                    : scopeModalUser.courseName
+                      ? [scopeModalUser.courseName]
+                      : [];
+                const brNames =
+                  scopeModalUser.branchNames &&
+                  scopeModalUser.branchNames.length > 0
+                    ? scopeModalUser.branchNames
+                    : scopeModalUser.branchName
+                      ? [scopeModalUser.branchName]
+                      : [];
+                return (
+                  <>
+                    <div>
+                      <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                        Colleges ({colNames.length})
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {colNames.map((cn, i) => (
+                          <span
+                            key={i}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-900"
+                          >
+                            <span>🏛️</span>
+                            <span>{cn}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    {crsNames.length > 0 && (
+                      <div>
+                        <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                          Courses ({crsNames.length})
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {crsNames.map((crsN, i) => (
+                            <span
+                              key={i}
+                              className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-900"
+                            >
+                              <span>🎓</span>
+                              <span>{crsN}</span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {brNames.length > 0 && (
+                      <div>
+                        <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                          Branches ({brNames.length})
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {brNames.map((brN, i) => (
+                            <span
+                              key={i}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-900"
+                            >
+                              <span>🌿</span>
+                              <span>{brN}</span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+            <div className="flex justify-end border-t border-[var(--border)] bg-slate-50 px-6 py-3">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => setScopeModalUser(null)}
+              >
+                Close
+              </Button>
             </div>
           </div>
         </div>
