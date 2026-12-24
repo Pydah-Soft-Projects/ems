@@ -395,8 +395,6 @@ export interface CreateExamApplicationInput {
   selectedSubjectIds?: number[];
   declarationAccepted: boolean;
   consentAccepted: boolean;
-  /** Staff only — requires fees:due_override or Super Admin */
-  overrideDues?: boolean;
 }
 
 export interface ExamAnalytics {

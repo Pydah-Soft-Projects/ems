@@ -129,9 +129,19 @@ const PRIVILEGE_GROUPS = [
         key: 'fees:reconcile',
         label: 'Upload merchant statements & verify Self Online payments',
       },
+    ],
+  },
+  {
+    id: 'due_management',
+    label: 'Due Management',
+    privileges: [
       {
-        key: 'fees:due_override',
-        label: 'Override overdue fee dues for exam apply / hall tickets',
+        key: 'due_management:read',
+        label: 'View due management & student fee statuses',
+      },
+      {
+        key: 'due_management:write',
+        label: 'Update student due statuses, permits & condonation',
       },
     ],
   },

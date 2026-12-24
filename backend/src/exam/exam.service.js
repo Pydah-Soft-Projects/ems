@@ -1295,11 +1295,6 @@ class ExamService {
         }
         throw AppError.badRequest('Exam has no college set. Edit the examination and select a college before publishing.');
     }
-    canOverrideDues(actor) {
-        if (!actor) return false;
-        if (actor.isSuperAdmin) return true;
-        return hasPrivilege(actor.privileges, 'fees:due_override');
-    }
     async isExamDueRestrictionEnabled() {
         if (!this.settings?.isExamDueRestrictionEnabled) return true;
         try {
@@ -1367,7 +1362,7 @@ class ExamService {
             });
         }
     }
-    async assertNoOverdueDues(student, { overrideDues = false, actor = null } = {}) {
+    async assertNoOverdueDues(student) {
         const dueClearance = await this.getDueClearanceForStudent(student);
         if (!dueClearance.restrictionEnabled) {
             return { ...dueClearance, canApply: true };
@@ -1376,9 +1371,6 @@ class ExamService {
             return dueClearance;
         }
         if (dueClearance.blocked || dueClearance.hasOverdue) {
-            if (overrideDues && this.canOverrideDues(actor)) {
-                return { ...dueClearance, overridden: true, canApply: true };
-            }
             throw AppError.badRequest(dueClearance.message || 'Clear all overdue fee dues before continuing.');
         }
         return dueClearance;
@@ -1972,10 +1964,7 @@ class ExamService {
             throw AppError.forbidden('You are not in the scope of this examination');
         }
         this.assertApplicationWindow(exam);
-        await this.assertNoOverdueDues(student, {
-            overrideDues: Boolean(dto.overrideDues || options.overrideDues),
-            actor: options.actor || null,
-        });
+        await this.assertNoOverdueDues(student);
         const examType = this.resolveEnrollmentType(eligibleTypes, dto.examType);
         const roll = this.resolveRoll(student);
         await this.syncTransactionsWithFeeManagement({ studentRollNumber: roll, examId }).catch(() => undefined);

@@ -314,7 +314,7 @@ export const navigation: NavGroup[] = [
         label: 'Due Management',
         description: 'SDMS fee status (Due, No Due, Permitted with date & reason)',
         icon: 'due-management',
-        privilege: ['fees:read', 'students:read'],
+        privilege: ['due_management:read', 'due_management:write'],
       },
     ],
   },

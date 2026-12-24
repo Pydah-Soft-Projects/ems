@@ -382,10 +382,6 @@ export default function SettingsPage() {
                   <li>Students with overdue dues can view exam details</li>
                   <li>Apply / submit is blocked until dues are cleared</li>
                   <li>Hall tickets are also blocked for overdue students</li>
-                  <li>
-                    Staff with <code>fees:due_override</code> (and Super Admin)
-                    can still override
-                  </li>
                 </ul>
                 <p className="mt-3 font-medium text-slate-800">When disabled</p>
                 <ul className="mt-2 list-inside list-disc space-y-1 text-xs text-[var(--muted)]">

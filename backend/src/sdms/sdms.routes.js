@@ -213,7 +213,7 @@ function createSdmsRoutes(services) {
   );
   router.get(
     '/students',
-    requirePrivilege('students:read'),
+    requirePrivilege('students:read', 'due_management:read', 'due_management:write'),
     asyncHandler(async (req, res) => {
       const user = req.user;
       let targetCollege = req.query.college;
@@ -285,21 +285,21 @@ function createSdmsRoutes(services) {
   );
   router.get(
     '/due-overrides',
-    requirePrivilege('fees:read', 'students:read'),
+    requirePrivilege('due_management:read', 'due_management:write', 'fees:read', 'students:read'),
     asyncHandler(async (_req, res) => {
       res.json(await sdms.listDueOverrides());
     }),
   );
   router.put(
     '/due-overrides/student',
-    requirePrivilege('fees:read', 'fees:write', 'fees:collect'),
+    requirePrivilege('due_management:write', 'fees:collect'),
     asyncHandler(async (req, res) => {
       res.json(await sdms.saveDueOverride(req.body, req.user));
     }),
   );
   router.post(
     '/due-overrides/bulk',
-    requirePrivilege('fees:read', 'fees:write', 'fees:collect'),
+    requirePrivilege('due_management:write', 'fees:collect'),
     asyncHandler(async (req, res) => {
       res.json(await sdms.saveDueOverridesBulk(req.body?.items, req.user));
     }),
