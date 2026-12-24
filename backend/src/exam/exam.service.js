@@ -3657,6 +3657,7 @@ class ExamService {
 
         return {
             asOf: asOfDate.toISOString(),
+            examFeeHeadCode: config.feeManagement.examFeeHeadCode,
             student: {
                 id: student.id,
                 studentName: student.studentName,
