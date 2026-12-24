@@ -15,9 +15,6 @@ const {
   SYSTEM_SUPER_ADMIN_ROLE_NAME,
 } = require('./permissions');
 
-const BOOTSTRAP_SUPER_ADMIN_EMAIL = (
-  config.ems?.bootstrapSuperAdminEmail || 'ravi@pydahsoft.in'
-).toLowerCase();
 const log = operationLogger('authentication');
 
 class AuthService {
@@ -37,10 +34,6 @@ class AuthService {
     return String(email ?? '')
       .trim()
       .toLowerCase();
-  }
-
-  isBootstrapEmail(email) {
-    return this.normalizeEmail(email) === BOOTSTRAP_SUPER_ADMIN_EMAIL;
   }
 
   buildStaffPayload(access) {
@@ -76,8 +69,7 @@ class AuthService {
 
   /**
    * Resolve EMS access for an authenticated HRMS user.
-   * Ravi bypasses EMS provisioning with unrestricted privileges.
-   * Everyone else needs an active EMS user + active role.
+   * Requires an active EMS user + active role.
    */
   async resolveStaffAccess(hrmsUser, hrmsSource = 'user') {
     if (!hrmsUser || !this.isUserActive(hrmsUser)) {
@@ -89,37 +81,6 @@ class AuthService {
       String(hrmsUser.emp_no ?? hrmsUser.employeeId ?? '').trim() || null;
     const fullName =
       hrmsUser.name || hrmsUser.employee_name || email || employeeNumber || 'Staff';
-
-    if (this.isBootstrapEmail(email)) {
-      if (this.users) {
-        await this.users.ensureSystemRole();
-      }
-      return {
-        hrmsUserId,
-        hrmsSource,
-        email,
-        employeeNumber,
-        fullName,
-        roleId: null,
-        roleName: SYSTEM_SUPER_ADMIN_ROLE_NAME,
-        collegeId: null,
-        courseId: null,
-        branchId: null,
-        collegeName: null,
-        courseName: null,
-        branchName: null,
-        collegeIds: [],
-        courseIds: [],
-        branchIds: [],
-        collegeNames: [],
-        courseNames: [],
-        branchNames: [],
-        privileges: ['*', ...ALL_PRIVILEGE_KEYS],
-        isSuperAdmin: true,
-        emsUserId: null,
-        bootstrap: true,
-      };
-    }
 
     if (!this.users) return null;
     const emsUser =
@@ -178,7 +139,6 @@ class AuthService {
       privileges,
       isSuperAdmin,
       emsUserId: emsUser.id,
-      bootstrap: false,
     };
   }
 
@@ -610,58 +570,7 @@ class AuthService {
     }
 
     // ─────────────────────────────────────────────────────────────
-    // 2. Check if user is Bootstrap Super Admin
-    // ─────────────────────────────────────────────────────────────
-    if (email && this.isBootstrapEmail(email)) {
-      if (this.users) {
-        await this.users.ensureSystemRole();
-      }
-      const access = {
-        hrmsUserId: String(data.userId || data.hrmsUserId || 'bootstrap-admin'),
-        hrmsSource: 'user',
-        email,
-        employeeNumber: employeeId || null,
-        fullName: data.name || data.fullName || 'EMS Super Administrator',
-        roleId: null,
-        roleName: SYSTEM_SUPER_ADMIN_ROLE_NAME,
-        privileges: ['*', ...ALL_PRIVILEGE_KEYS],
-        isSuperAdmin: true,
-        emsUserId: null,
-        bootstrap: true,
-      };
-
-      const payload = this.buildStaffPayload(access);
-      const accessToken = jwt.sign(payload, config.jwt.secret, {
-        expiresIn: config.jwt.expiresIn,
-      });
-
-      log.info(
-        { event: 'auth.sso.bootstrap_admin.succeeded', email },
-        'Bootstrap super admin SSO login succeeded',
-      );
-
-      return {
-        accessToken,
-        user: {
-          id: access.hrmsUserId,
-          username: access.email,
-          email: access.email,
-          employeeNumber: access.employeeNumber,
-          fullName: access.fullName,
-          role: payload.role,
-          emsRoleId: access.roleId,
-          emsRoleName: access.roleName,
-          privileges: access.privileges,
-          isSuperAdmin: access.isSuperAdmin,
-          hrmsUserId: access.hrmsUserId,
-          hrmsSource: access.hrmsSource,
-          emsUserId: access.emsUserId,
-        },
-      };
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // 3. Resolve Staff via HRMS MongoDB
+    // 2. Resolve Staff via HRMS MongoDB
     // ─────────────────────────────────────────────────────────────
     let hrmsUser = null;
     let hrmsSource = 'user';
@@ -782,7 +691,6 @@ class AuthService {
           privileges,
           isSuperAdmin,
           emsUserId: emsUser.id,
-          bootstrap: false,
         };
 
         const payload = this.buildStaffPayload(access);

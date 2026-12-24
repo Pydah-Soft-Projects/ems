@@ -1221,12 +1221,7 @@ export default function UserManagementPage() {
       ) : (
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-xs text-[var(--muted)]">
-                Bootstrap Super Admin <strong>ravi@pydahsoft.in</strong> has
-                unrestricted access without needing an EMS user row.
-              </p>
-            </div>
+            <div />
             <div className="flex flex-wrap gap-2">
               {canWriteUsers ? (
                 <>
@@ -2216,7 +2211,7 @@ export default function UserManagementPage() {
                   ) : (
                     hrmsResults.map((u) => {
                       const disabled =
-                        u.alreadyProvisioned || u.isBootstrap || !u.isActive;
+                        u.alreadyProvisioned || !u.isActive;
                       const selected =
                         selectedHrms?.id === u.id &&
                         selectedHrms?.source === u.source;
@@ -2387,12 +2382,9 @@ export default function UserManagementPage() {
                               '—'}
                         </dd>
                       </div>
-                      {(selectedHrms.alreadyProvisioned ||
-                        selectedHrms.isBootstrap) && (
+                      {selectedHrms.alreadyProvisioned && (
                         <div className="sm:col-span-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                          {selectedHrms.isBootstrap
-                            ? 'Bootstrap account — already has unrestricted EMS access.'
-                            : 'Already provisioned in EMS.'}
+                          Already provisioned in EMS.
                         </div>
                       )}
                     </dl>

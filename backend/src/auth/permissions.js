@@ -182,7 +182,6 @@ const ALL_PRIVILEGE_KEYS = PRIVILEGE_GROUPS.flatMap((g) =>
 const PRIVILEGE_SET = new Set(ALL_PRIVILEGE_KEYS);
 
 const SYSTEM_SUPER_ADMIN_ROLE_NAME = 'Super Admin';
-const BOOTSTRAP_SUPER_ADMIN_EMAIL = 'ravi@pydahsoft.in';
 
 function isKnownPrivilege(key) {
   return PRIVILEGE_SET.has(key);
@@ -217,7 +216,6 @@ module.exports = {
   PRIVILEGE_GROUPS,
   ALL_PRIVILEGE_KEYS,
   SYSTEM_SUPER_ADMIN_ROLE_NAME,
-  BOOTSTRAP_SUPER_ADMIN_EMAIL,
   isKnownPrivilege,
   normalizePrivilegeList,
   hasPrivilege,

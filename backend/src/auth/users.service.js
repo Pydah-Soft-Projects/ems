@@ -15,9 +15,6 @@ const {
   hasPrivilege,
 } = require('./permissions');
 
-const BOOTSTRAP_SUPER_ADMIN_EMAIL = (
-  config.ems?.bootstrapSuperAdminEmail || 'ravi@pydahsoft.in'
-).toLowerCase();
 const log = operationLogger('user-management');
 
 class UsersService {
@@ -137,10 +134,6 @@ class UsersService {
     return String(email ?? '')
       .trim()
       .toLowerCase();
-  }
-
-  isBootstrapEmail(email) {
-    return this.normalizeEmail(email) === BOOTSTRAP_SUPER_ADMIN_EMAIL;
   }
 
   isHrmsSuperAdmin(user) {
@@ -686,11 +679,6 @@ class UsersService {
         'HRMS record has neither an email nor an employee number',
       );
     }
-    if (email && this.isBootstrapEmail(email)) {
-      throw AppError.badRequest(
-        `${BOOTSTRAP_SUPER_ADMIN_EMAIL} already has unrestricted EMS access and cannot be provisioned`,
-      );
-    }
 
     const existingByHrms = await this.findUserByHrmsId(hrmsUserId, hrmsSource);
     if (existingByHrms) {
@@ -783,9 +771,6 @@ class UsersService {
       relations: ['role'],
     });
     if (!user) throw AppError.notFound('EMS user not found');
-    if (this.isBootstrapEmail(user.email)) {
-      throw AppError.badRequest('Bootstrap Super Admin cannot be modified here');
-    }
 
     if (dto.roleId != null) {
       const roleId = Number(dto.roleId);
@@ -1097,8 +1082,6 @@ class UsersService {
 
         const linkedUserSelectable =
           this.isHrmsUserActive(user) &&
-          // Bootstrap super admin accounts are not selectable in the UI.
-          !this.isBootstrapEmail(userEmail) &&
           // Also treat “alreadyProvisioned” as unselectable.
           !userAlreadyProvisioned;
         if (linkedUserSelectable) {
@@ -1169,7 +1152,6 @@ class UsersService {
         alreadyProvisioned:
           provisionedIds.has(`${i.source}:${i.id}`) ||
           provisionedEmails.has(i.email),
-        isBootstrap: this.isBootstrapEmail(i.email),
       })),
       page: Math.max(Number(page) || 1, 1),
       limit: take,

@@ -17,10 +17,6 @@ module.exports = () => ({
     usersCollection: process.env.HRMS_USERS_COLLECTION || 'users',
     superAdminRole: process.env.HRMS_SUPER_ADMIN_ROLE || 'super_admin',
   },
-  ems: {
-    bootstrapSuperAdminEmail:
-      process.env.EMS_BOOTSTRAP_SUPERADMIN_EMAIL || 'ravi@pydahsoft.in',
-  },
   sdmsIntegration: {
     apiKey: process.env.SDMS_API_KEY || '',
   },

@@ -84,7 +84,6 @@ export interface HrmsUserOption {
   role: string | null;
   roles: string[];
   alreadyProvisioned: boolean;
-  isBootstrap: boolean;
 }
 
 export interface HrmsUserSearchResponse {
