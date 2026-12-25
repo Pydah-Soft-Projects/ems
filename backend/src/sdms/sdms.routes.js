@@ -262,6 +262,7 @@ function createSdmsRoutes(services) {
           branch: targetBranch,
           branches: targetBranches,
           batch: req.query.batch,
+          academicYear: req.query.academicYear,
           currentYear: parseOptionalInt(req.query.currentYear),
           currentSemester: parseOptionalInt(req.query.currentSemester),
           section: req.query.section,
@@ -269,6 +270,8 @@ function createSdmsRoutes(services) {
           pinNo: req.query.pinNo,
           feeStatus: req.query.feeStatus,
           excludeAdmissionCancelled: req.query.excludeAdmissionCancelled === 'true',
+          includeAttendance: req.query.includeAttendance === 'true',
+          useAcademicYearBatch: req.query.useAcademicYearBatch === 'true',
           search: req.query.search,
           page: parseOptionalInt(req.query.page),
           limit: parseOptionalInt(req.query.limit),
@@ -286,8 +289,13 @@ function createSdmsRoutes(services) {
   router.get(
     '/due-overrides',
     requirePrivilege('due_management:read', 'due_management:write', 'fees:read', 'students:read'),
-    asyncHandler(async (_req, res) => {
-      res.json(await sdms.listDueOverrides());
+    asyncHandler(async (req, res) => {
+      res.json(
+        await sdms.listDueOverrides({
+          academicYearId: parseOptionalInt(req.query.academicYearId),
+          semester: parseOptionalInt(req.query.semester),
+        }),
+      );
     }),
   );
   router.put(
@@ -302,6 +310,36 @@ function createSdmsRoutes(services) {
     requirePrivilege('due_management:write', 'fees:collect'),
     asyncHandler(async (req, res) => {
       res.json(await sdms.saveDueOverridesBulk(req.body?.items, req.user));
+    }),
+  );
+  router.get(
+    '/condonation-configs',
+    requirePrivilege('due_management:read', 'due_management:write', 'fees:read', 'students:read'),
+    asyncHandler(async (req, res) => {
+      res.json(
+        await sdms.listCondonationConfigs({
+          academicYearId: parseOptionalInt(req.query.academicYearId),
+        }),
+      );
+    }),
+  );
+  router.put(
+    '/condonation-configs',
+    requirePrivilege('due_management:write', 'fees:collect'),
+    asyncHandler(async (req, res) => {
+      res.json(await sdms.saveCondonationConfig(req.body, req.user));
+    }),
+  );
+  router.delete(
+    '/condonation-configs/:collegeId/:academicYearId',
+    requirePrivilege('due_management:write', 'fees:collect'),
+    asyncHandler(async (req, res) => {
+      res.json(
+        await sdms.deleteCondonationConfig(
+          parseId(req.params.collegeId),
+          parseId(req.params.academicYearId),
+        ),
+      );
     }),
   );
   router.get(
