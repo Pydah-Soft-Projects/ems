@@ -3822,10 +3822,10 @@ class ExamService {
             student = null;
         }
         let subjectNames = [];
-        const appliedExamType = String(feeRecord.examType || feeRecord.exam?.type || '').trim().toUpperCase();
+        const appliedExamType = String(feeRecord.examType || feeRecord.exam?.type || '').trim().toLowerCase();
         if (
             !isBankCharges &&
-            appliedExamType === ExamType.SUPPLY &&
+            (appliedExamType === ExamType.SUPPLY || appliedExamType === ExamType.SPECIAL_SUPPLY) &&
             Array.isArray(feeRecord.selectedSubjectIds) &&
             feeRecord.selectedSubjectIds.length > 0
         ) {
