@@ -66,12 +66,16 @@ function resolveAttendancePolicy(
   student: SdmsStudent,
   configsByCollegeId: Record<number, CollegeCondonationConfig>,
   collegeIdByName: Record<string, number>,
+  overridePercentage?: number | null,
 ): { detained: boolean; belowMin: boolean; matchedSlab: CondonationSlab | null } {
   const cId =
     student.collegeId ??
     (student.college ? collegeIdByName[student.college.trim().toLowerCase()] : undefined);
   const config = cId != null ? configsByCollegeId[cId] : undefined;
-  const pct = student.attendancePercentage;
+  const pct =
+    overridePercentage != null && Number.isFinite(Number(overridePercentage))
+      ? Number(overridePercentage)
+      : student.attendancePercentage;
   if (!config || pct == null || !Number.isFinite(Number(pct))) {
     return { detained: false, belowMin: false, matchedSlab: null };
   }
@@ -160,6 +164,10 @@ export default function DueManagementPage() {
   >({});
 
   const [savedDetainedMap, setSavedDetainedMap] = useState<Record<string, boolean>>({});
+  const [savedEditedAttendanceMap, setSavedEditedAttendanceMap] = useState<Record<string, string>>({});
+  const [editedAttendanceMap, setEditedAttendanceMap] = useState<Record<string, string>>({});
+  const [editingAttendanceStudent, setEditingAttendanceStudent] = useState<SdmsStudent | null>(null);
+  const [attendanceDraft, setAttendanceDraft] = useState('');
   const [condonationConfigs, setCondonationConfigs] = useState<CollegeCondonationConfig[]>([]);
   const [configAcademicYearId, setConfigAcademicYearId] = useState('');
   const [configCollegeId, setConfigCollegeId] = useState('');
@@ -197,8 +205,10 @@ export default function DueManagementPage() {
   }, [academicYearFilter, condonationConfigs]);
 
   const hasUnsavedCondonation = useMemo(
-    () => JSON.stringify(condonationMap) !== JSON.stringify(savedCondonationMap),
-    [condonationMap, savedCondonationMap],
+    () =>
+      JSON.stringify(condonationMap) !== JSON.stringify(savedCondonationMap) ||
+      JSON.stringify(editedAttendanceMap) !== JSON.stringify(savedEditedAttendanceMap),
+    [condonationMap, editedAttendanceMap, savedCondonationMap, savedEditedAttendanceMap],
   );
 
   useEffect(() => {
@@ -279,6 +289,7 @@ export default function DueManagementPage() {
           { enabled: boolean; amount: string; paid?: boolean; paidAmount?: string; remarks?: string }
         > = {};
         const nextDetained: Record<string, boolean> = {};
+        const nextEditedAttendance: Record<string, string> = {};
         for (const rec of records) {
           if (rec.studentId == null) continue;
           const k = String(rec.studentId);
@@ -296,6 +307,9 @@ export default function DueManagementPage() {
               remarks: rec.condonationRemarks || '',
             };
           }
+          if (rec.editedAttendancePercentage != null && String(rec.editedAttendancePercentage).trim() !== '') {
+            nextEditedAttendance[k] = String(rec.editedAttendancePercentage);
+          }
           if (rec.eligibilityStatus === 'detained') {
             nextDetained[k] = true;
           }
@@ -304,6 +318,8 @@ export default function DueManagementPage() {
         setSavedCondonationMap(nextCondonations);
         setCondonationMap(nextCondonations);
         setSavedDetainedMap(nextDetained);
+        setSavedEditedAttendanceMap(nextEditedAttendance);
+        setEditedAttendanceMap(nextEditedAttendance);
       } catch {
         // fallback if overrides endpoint unavailable
       }
@@ -400,7 +416,12 @@ export default function DueManagementPage() {
         const key = studentRowKey(student);
         if (Object.prototype.hasOwnProperty.call(savedCondonationMap, key)) continue;
         if (manualCondonationEditsRef.current.has(key)) continue;
-        const policy = resolveAttendancePolicy(student, configsByCollegeId, collegeIdByName);
+        const rawEdited = editedAttendanceMap[key];
+        const editedPct =
+          rawEdited !== undefined && rawEdited.trim() !== '' && Number.isFinite(Number(rawEdited))
+            ? Number(rawEdited)
+            : null;
+        const policy = resolveAttendancePolicy(student, configsByCollegeId, collegeIdByName, editedPct);
         if (policy.matchedSlab) {
           const targetAmt = String(policy.matchedSlab.amount);
           const cur = prev[key];
@@ -463,10 +484,15 @@ export default function DueManagementPage() {
   const isStudentDetained = useCallback(
     (student: SdmsStudent) => {
       const key = studentRowKey(student);
-      if (savedDetainedMap[key]) return true;
-      return resolveAttendancePolicy(student, configsByCollegeId, collegeIdByName).detained;
+      const rawEdited = editedAttendanceMap[key];
+      const editedPct =
+        rawEdited !== undefined && rawEdited.trim() !== '' && Number.isFinite(Number(rawEdited))
+          ? Number(rawEdited)
+          : null;
+      if (editedPct == null && savedDetainedMap[key]) return true;
+      return resolveAttendancePolicy(student, configsByCollegeId, collegeIdByName, editedPct).detained;
     },
-    [collegeIdByName, configsByCollegeId, savedDetainedMap],
+    [collegeIdByName, configsByCollegeId, editedAttendanceMap, savedDetainedMap],
   );
 
   const getEffectiveDueState = useCallback(
@@ -725,8 +751,76 @@ export default function DueManagementPage() {
     });
   }
 
+  function applyEditedAttendance(student: SdmsStudent, rawValue: string) {
+    const key = studentRowKey(student);
+    const trimmed = rawValue.trim();
+    if (trimmed !== '') {
+      const num = Number(trimmed);
+      if (!Number.isFinite(num) || num < 0 || num > 100) {
+        toast.push('Attendance percentage must be between 0 and 100.', 'danger');
+        return;
+      }
+    }
+    const nextPct = trimmed !== '' ? Math.round(Number(trimmed) * 10) / 10 : null;
+    setEditedAttendanceMap((prev) => {
+      const next = { ...prev };
+      if (nextPct == null) {
+        delete next[key];
+      } else {
+        next[key] = String(nextPct);
+      }
+      return next;
+    });
+    const policy = resolveAttendancePolicy(student, configsByCollegeId, collegeIdByName, nextPct);
+    setCondonationMap((prev) => {
+      const cur = prev[key];
+      const next = { ...prev };
+      if (policy.matchedSlab) {
+        const amt = String(policy.matchedSlab.amount);
+        next[key] = {
+          enabled: true,
+          amount: amt,
+          paid: Boolean(cur?.paid),
+          paidAmount: cur?.paid ? (cur.paidAmount ?? amt) : amt,
+          remarks: cur?.remarks ?? '',
+        };
+      } else {
+        delete next[key];
+      }
+      return next;
+    });
+    setEditingAttendanceStudent(null);
+    setAttendanceDraft('');
+  }
+
   async function handleSaveCondonation() {
     if (students.length === 0) return;
+
+    for (const student of students) {
+      const key = studentRowKey(student);
+      const condonation = condonationMap[key];
+      if (!condonation?.enabled || !condonation.paid || condonation.amount.trim() === '') {
+        continue;
+      }
+      const slabAmt = Number(condonation.amount);
+      const rawPaid = (condonation.paidAmount ?? condonation.amount).trim();
+      const paidAmt = rawPaid === '' ? slabAmt : Number(rawPaid);
+      if (!Number.isFinite(paidAmt) || paidAmt < 0) {
+        toast.push(
+          `Invalid paid amount for ${student.studentName} (${student.pinNo || student.admissionNumber || ''}).`,
+          'danger',
+        );
+        return;
+      }
+      if (paidAmt < slabAmt && !(condonation.remarks || '').trim()) {
+        toast.push(
+          `Remarks are mandatory for ${student.studentName} (${student.pinNo || student.admissionNumber || ''}) because paid ₹${paidAmt} is less than ₹${slabAmt}.`,
+          'danger',
+        );
+        return;
+      }
+    }
+
     setSavingAll(true);
 
     const itemsToSave = students.map((student) => {
@@ -766,6 +860,10 @@ export default function DueManagementPage() {
           condonation?.enabled && condonation.remarks?.trim()
             ? condonation.remarks.trim()
             : null,
+        editedAttendancePercentage:
+          editedAttendanceMap[key] !== undefined && editedAttendanceMap[key].trim() !== ''
+            ? Number(editedAttendanceMap[key])
+            : null,
         isDetained: isStudentDetained(student),
       };
     });
@@ -778,6 +876,7 @@ export default function DueManagementPage() {
       await api.saveDueOverridesBulk(itemsToSave);
       manualCondonationEditsRef.current.clear();
       setSavedCondonationMap(condonationMap);
+      setSavedEditedAttendanceMap(editedAttendanceMap);
       const nextDetained: Record<string, boolean> = {};
       for (const s of students) {
         if (isStudentDetained(s)) {
@@ -1521,11 +1620,10 @@ export default function DueManagementPage() {
                     <th className="px-5 py-3 font-semibold">PIN Number</th>
                     <th className="px-5 py-3 font-semibold">Admission Number</th>
                     <th className="px-5 py-3 font-semibold">Student</th>
-                    <th className="px-5 py-3 font-semibold">Year / Sem</th>
                     <th className="px-5 py-3 font-semibold">Attendance</th>
                     <th className="px-5 py-3 font-semibold">SDMS Fee Status</th>
                     <th className="px-5 py-3 font-semibold">Condonation</th>
-                    <th className="px-5 py-3 font-semibold">Paid</th>
+                    <th className="px-5 py-3 font-semibold">Permitted or Not</th>
                     <th className="px-5 py-3 font-semibold">Eligibility</th>
                   </tr>
                 </thead>
@@ -1535,7 +1633,18 @@ export default function DueManagementPage() {
                     const detained = isStudentDetained(student);
                     const hasDue = detained || (restrictionEnabled ? getEffectiveDueState(student) : false);
                     const condonation = condonationMap[key] || { enabled: false, amount: '' };
-                    const policy = resolveAttendancePolicy(student, configsByCollegeId, collegeIdByName);
+                    const rawEditedAtt = editedAttendanceMap[key];
+                    const hasEditedAtt =
+                      rawEditedAtt !== undefined &&
+                      rawEditedAtt.trim() !== '' &&
+                      Number.isFinite(Number(rawEditedAtt));
+                    const editedAttNum = hasEditedAtt ? Number(rawEditedAtt) : null;
+                    const policy = resolveAttendancePolicy(
+                      student,
+                      configsByCollegeId,
+                      collegeIdByName,
+                      editedAttNum,
+                    );
                     const feeOverride = feeStatusOverrideMap[key];
                     const rawFeeStatus = String(
                       feeOverride?.feeStatus ?? student.feeStatus ?? '',
@@ -1576,8 +1685,6 @@ export default function DueManagementPage() {
                               Section: {student.section}
                             </p>
                           ) : null}
-                        </td>
-                        <td className="px-5 py-4 align-top">
                           {(() => {
                             const ayMatch = selectedAcademicYear?.yearLabel?.match(/^(\d{4})/);
                             const ayStart = ayMatch ? Number(ayMatch[1]) : null;
@@ -1588,42 +1695,86 @@ export default function DueManagementPage() {
                                 : student.currentYear;
                             const displaySem = semesterFilter || student.currentSemester;
                             return (
-                              <div>
-                                <p className="font-medium text-slate-800">
-                                  Y{displayYear || '—'} / S{displaySem || '—'}
-                                </p>
-                                {student.batch ? (
-                                  <p className="mt-1 text-[0.6875rem] text-[var(--muted)]">
-                                    Batch: {student.batch}
-                                  </p>
-                                ) : null}
-                              </div>
+                              <p className="mt-0.5 text-[0.6875rem] text-[var(--muted)]">
+                                Y{displayYear || '—'} / S{displaySem || '—'}
+                                {student.batch ? ` • Batch: ${student.batch}` : ''}
+                              </p>
                             );
                           })()}
                         </td>
                         <td className="px-5 py-4 align-top">
-                          {student.attendancePercentage != null ? (
-                            <div>
-                              <span
-                                className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                                  detained || policy.belowMin
-                                    ? 'bg-rose-100 text-rose-700'
-                                    : policy.matchedSlab
-                                      ? 'bg-amber-100 text-amber-800'
-                                      : 'bg-emerald-100 text-emerald-700'
-                                }`}
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-1.5">
+                              {hasEditedAtt ? (
+                                <span
+                                  className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                                    detained || policy.belowMin
+                                      ? 'bg-rose-100 text-rose-700'
+                                      : policy.matchedSlab
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-emerald-100 text-emerald-700'
+                                  }`}
+                                >
+                                  {editedAttNum}%
+                                </span>
+                              ) : student.attendancePercentage != null ? (
+                                <span
+                                  className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                                    detained || policy.belowMin
+                                      ? 'bg-rose-100 text-rose-700'
+                                      : policy.matchedSlab
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-emerald-100 text-emerald-700'
+                                  }`}
+                                >
+                                  {student.attendancePercentage}%
+                                </span>
+                              ) : (
+                                <span className="text-xs text-[var(--muted)]">—</span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingAttendanceStudent(student);
+                                  setAttendanceDraft(
+                                    hasEditedAtt
+                                      ? String(editedAttNum)
+                                      : student.attendancePercentage != null
+                                        ? String(student.attendancePercentage)
+                                        : '',
+                                  );
+                                }}
+                                title="Edit attendance percentage"
+                                aria-label={`Edit attendance for ${student.studentName}`}
+                                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition hover:bg-slate-100 hover:text-[var(--primary)]"
                               >
-                                {student.attendancePercentage}%
-                              </span>
-                              {student.attendancePresent != null && student.attendanceTotal != null ? (
-                                <p className="mt-1 text-[0.6875rem] text-[var(--muted)]">
-                                  {student.attendancePresent} / {student.attendanceTotal}
-                                </p>
-                              ) : null}
+                                <svg
+                                  xmlns="http://www.w3.org/2000/svg"
+                                  viewBox="0 0 20 20"
+                                  fill="currentColor"
+                                  className="h-3.5 w-3.5"
+                                >
+                                  <path d="m5.433 13.917 1.262-3.155A4 4 0 0 1 7.58 9.42l6.92-6.918a2.121 2.121 0 0 1 3 3l-6.92 6.918c-.383.383-.84.685-1.343.886l-3.154 1.262a.5.5 0 0 1-.65-.65Z" />
+                                  <path d="M3.5 5.75c0-.69.56-1.25 1.25-1.25H10A.75.75 0 0 0 10 3H4.75A2.75 2.75 0 0 0 2 5.75v9.5A2.75 2.75 0 0 0 4.75 18h9.5A2.75 2.75 0 0 0 17 15.25V10a.75.75 0 0 0-1.5 0v5.25c0 .69-.56 1.25-1.25 1.25h-9.5c-.69 0-1.25-.56-1.25-1.25v-9.5Z" />
+                                </svg>
+                              </button>
                             </div>
-                          ) : (
-                            <span className="text-xs text-[var(--muted)]">—</span>
-                          )}
+                            {hasEditedAtt ? (
+                              <p className="text-[11px] text-[var(--muted)]">
+                                Original:{' '}
+                                {student.attendancePercentage != null
+                                  ? `${student.attendancePercentage}%`
+                                  : '—'}
+                                {student.attendancePresent != null && student.attendanceTotal != null
+                                  ? ` (${student.attendancePresent}/${student.attendanceTotal})`
+                                  : ''}
+                              </p>
+                            ) : student.attendancePresent != null && student.attendanceTotal != null ? (
+                              <p className="text-[0.6875rem] text-[var(--muted)]">
+                                {student.attendancePresent} / {student.attendanceTotal}
+                              </p>
+                            ) : null}
+                          </div>
                         </td>
                         <td className="px-5 py-4 align-top">
                           <button
@@ -1647,42 +1798,60 @@ export default function DueManagementPage() {
                         <td className="px-5 py-4 align-top">
                           {condonation.enabled && condonation.amount.trim() !== '' ? (
                             <div className="flex flex-col gap-1.5">
-                              <div className="flex items-center gap-2">
-                                <select
-                                  value={condonation.paid ? 'paid' : 'not_paid'}
-                                  onChange={(e) =>
-                                    setCondonationPaid(student, e.target.value === 'paid')
-                                  }
-                                  aria-label={`Condonation payment status for ${student.studentName}`}
-                                  className={`h-8 cursor-pointer rounded-[var(--radius-sm)] border px-2.5 text-xs font-semibold outline-none transition focus:ring-2 focus:ring-[var(--ring)] ${
-                                    condonation.paid
-                                      ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
-                                      : 'border-rose-300 bg-rose-50 text-rose-700'
-                                  }`}
-                                >
-                                  <option value="not_paid">Not Paid</option>
-                                  <option value="paid">Paid</option>
-                                </select>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step="1"
-                                  value={condonation.paidAmount ?? condonation.amount}
-                                  onChange={(e) => updateCondonationPaidAmount(student, e.target.value)}
-                                  placeholder="Paid ₹"
-                                  title="Actual paid amount (e.g. after Principal concession)"
-                                  aria-label={`Paid amount for ${student.studentName}`}
-                                  className="h-8 w-24 rounded-[var(--radius-sm)] border border-[var(--border)] bg-white px-2 text-xs font-semibold text-slate-900 outline-none focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--ring)]"
-                                />
-                              </div>
                               <input
-                                type="text"
-                                value={condonation.remarks ?? ''}
-                                onChange={(e) => updateCondonationRemarks(student, e.target.value)}
-                                placeholder="Remarks (e.g. Principal concession)"
-                                aria-label={`Payment remarks for ${student.studentName}`}
-                                className="h-7 w-full min-w-[180px] rounded-[var(--radius-sm)] border border-[var(--border)] bg-white px-2 text-[11px] text-slate-700 outline-none focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--ring)]"
+                                type="checkbox"
+                                checked={Boolean(condonation.paid)}
+                                onChange={(e) => setCondonationPaid(student, e.target.checked)}
+                                aria-label={`Permitted or paid for ${student.studentName}`}
+                                className="h-4 w-4 cursor-pointer rounded border-slate-300 text-emerald-600 focus:ring-[var(--ring)]"
                               />
+                              {condonation.paid ? (
+                                (() => {
+                                  const slabAmt = Number(condonation.amount);
+                                  const rawPaid = (condonation.paidAmount ?? condonation.amount).trim();
+                                  const paidAmt = rawPaid === '' ? slabAmt : Number(rawPaid);
+                                  const remarksRequired =
+                                    Number.isFinite(paidAmt) && paidAmt < slabAmt;
+                                  const remarksMissing =
+                                    remarksRequired && !(condonation.remarks || '').trim();
+                                  return (
+                                    <div className="flex flex-col gap-1.5">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step="1"
+                                        value={condonation.paidAmount ?? condonation.amount}
+                                        onChange={(e) =>
+                                          updateCondonationPaidAmount(student, e.target.value)
+                                        }
+                                        placeholder="Paid ₹"
+                                        title="Actual paid amount (e.g. after Principal concession)"
+                                        aria-label={`Paid amount for ${student.studentName}`}
+                                        className="h-8 w-28 rounded-[var(--radius-sm)] border border-[var(--border)] bg-white px-2 text-xs font-semibold text-slate-900 outline-none focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--ring)]"
+                                      />
+                                      <input
+                                        type="text"
+                                        value={condonation.remarks ?? ''}
+                                        onChange={(e) =>
+                                          updateCondonationRemarks(student, e.target.value)
+                                        }
+                                        required={remarksRequired}
+                                        placeholder={
+                                          remarksRequired
+                                            ? 'Remarks * (required for concession)'
+                                            : 'Remarks (optional)'
+                                        }
+                                        aria-label={`Payment remarks for ${student.studentName}`}
+                                        className={`h-7 w-full min-w-[180px] rounded-[var(--radius-sm)] border bg-white px-2 text-[11px] text-slate-700 outline-none focus:ring-2 focus:ring-[var(--ring)] ${
+                                          remarksMissing
+                                            ? 'border-rose-400 focus:border-rose-500'
+                                            : 'border-[var(--border)] focus:border-[var(--primary)]'
+                                        }`}
+                                      />
+                                    </div>
+                                  );
+                                })()
+                              ) : null}
                             </div>
                           ) : (
                             <span className="text-xs text-[var(--muted)]">—</span>
@@ -1885,6 +2054,93 @@ export default function DueManagementPage() {
             </Button>
           </div>
         </div>
+      </Dialog>
+      <Dialog
+        open={Boolean(editingAttendanceStudent)}
+        onClose={() => {
+          setEditingAttendanceStudent(null);
+          setAttendanceDraft('');
+        }}
+        size="sm"
+        title="Edit Attendance Percentage"
+        description={
+          editingAttendanceStudent
+            ? `${editingAttendanceStudent.studentName} (${editingAttendanceStudent.pinNo || editingAttendanceStudent.admissionNumber || ''})`
+            : ''
+        }
+      >
+        {editingAttendanceStudent ? (
+          <div className="space-y-4">
+            <div className="rounded-[var(--radius)] border border-[var(--border)] bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
+              <span className="font-medium text-slate-500">Original Attendance: </span>
+              <span className="font-semibold text-slate-900">
+                {editingAttendanceStudent.attendancePercentage != null
+                  ? `${editingAttendanceStudent.attendancePercentage}%`
+                  : '—'}
+              </span>
+              {editingAttendanceStudent.attendancePresent != null &&
+              editingAttendanceStudent.attendanceTotal != null ? (
+                <span className="ml-1 text-[var(--muted)]">
+                  ({editingAttendanceStudent.attendancePresent} /{' '}
+                  {editingAttendanceStudent.attendanceTotal})
+                </span>
+              ) : null}
+            </div>
+
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium text-slate-600">
+                Edited Attendance (%)
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step="0.1"
+                value={attendanceDraft}
+                onChange={(e) => setAttendanceDraft(e.target.value)}
+                placeholder="e.g. 68.5"
+                className={selectClass}
+                autoFocus
+              />
+              <p className="text-[11px] text-[var(--muted)]">
+                Condonation slab and eligibility will be calculated using this edited percentage.
+              </p>
+            </label>
+
+            <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
+              <div>
+                {editedAttendanceMap[studentRowKey(editingAttendanceStudent)] ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => applyEditedAttendance(editingAttendanceStudent, '')}
+                  >
+                    Reset to Original
+                  </Button>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => {
+                    setEditingAttendanceStudent(null);
+                    setAttendanceDraft('');
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => applyEditedAttendance(editingAttendanceStudent, attendanceDraft)}
+                >
+                  Apply
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : null}
       </Dialog>
         </>
       )}

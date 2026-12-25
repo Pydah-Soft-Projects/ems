@@ -3821,6 +3821,33 @@ class ExamService {
         } catch {
             student = null;
         }
+        let subjectNames = [];
+        const appliedExamType = String(feeRecord.examType || feeRecord.exam?.type || '').trim().toUpperCase();
+        if (
+            !isBankCharges &&
+            appliedExamType === ExamType.SUPPLY &&
+            Array.isArray(feeRecord.selectedSubjectIds) &&
+            feeRecord.selectedSubjectIds.length > 0
+        ) {
+            const wantedIds = new Set(feeRecord.selectedSubjectIds.map((id) => Number(id)));
+            const loadedSubjects = Array.isArray(feeRecord.exam?.examSubjects) && feeRecord.exam.examSubjects.length > 0
+                ? feeRecord.exam.examSubjects
+                : (feeRecord.examId
+                    ? await this.examSubjectRepo.find({
+                          where: { examId: feeRecord.examId },
+                          relations: ['subject'],
+                      })
+                    : []);
+            const seenNames = new Set();
+            for (const es of loadedSubjects) {
+                if (!wantedIds.has(Number(es.subjectId))) continue;
+                const sName = es.subject?.name ? String(es.subject.name).trim() : null;
+                if (sName && !seenNames.has(sName)) {
+                    seenNames.add(sName);
+                    subjectNames.push(sName);
+                }
+            }
+        }
         try {
             const payload = {
                 emsPaymentId: payment.id,
@@ -3832,6 +3859,8 @@ class ExamService {
                 studentName: feeRecord.studentName,
                 studentRollNumber: feeRecord.studentRollNumber,
                 exam: feeRecord.exam,
+                examType: feeRecord.examType || feeRecord.exam?.type,
+                subjectNames,
                 collectedBy: payment.collectedBy,
                 collectorUsername: payment.collectorUsername,
                 referenceNo: payment.transactionReference || extras.referenceNo,

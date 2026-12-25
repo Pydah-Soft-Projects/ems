@@ -388,6 +388,37 @@ class FeeManagementService {
     return keyA === keyB;
   }
 
+  formatExamReceiptRemarks(prefix, exam, customRemarks, options = {}) {
+    const parts = [];
+    if (exam?.name) {
+      parts.push(String(exam.name).trim());
+    }
+    const semParts = [];
+    if (exam?.yearOfStudy != null && exam.yearOfStudy !== '') {
+      semParts.push(`Year ${exam.yearOfStudy}`);
+    }
+    if (exam?.semester != null && exam.semester !== '') {
+      semParts.push(`Sem ${exam.semester}`);
+    }
+    if (semParts.length > 0) {
+      parts.push(semParts.join(' / '));
+    }
+    const rawType = options?.examType || exam?.type;
+    if (rawType) {
+      const t = String(rawType).trim();
+      parts.push(t.charAt(0).toUpperCase() + t.slice(1).toLowerCase());
+    }
+    if (Array.isArray(options?.subjectNames) && options.subjectNames.length > 0) {
+      parts.push(`Subjects: ${options.subjectNames.join(', ')}`);
+    }
+    const base = parts.length > 0 ? `${prefix} — ${parts.join(' • ')}` : prefix;
+    const extra = customRemarks ? String(customRemarks).trim() : '';
+    if (extra && !base.toLowerCase().includes(extra.toLowerCase())) {
+      return `${base} (${extra})`;
+    }
+    return base;
+  }
+
   /**
    * Create Fee Management Transaction(s) for a successful EMS exam-fee payment.
    * The exam fee posts under the Exam Fee head; any late-fee portion posts as
@@ -496,11 +527,15 @@ class FeeManagementService {
           gatewayPaymentId: payload.gatewayPaymentId || undefined,
           receiptNumber,
           paymentConfigId: paymentConfig?._id,
-          remarks:
-            payload.remarks ||
-            (payload.exam?.name
-              ? `Exam fee — ${payload.exam.name}`
-              : 'Exam fee'),
+          remarks: this.formatExamReceiptRemarks(
+            'Exam fee',
+            payload.exam,
+            payload.remarks,
+            {
+              examType: payload.examType,
+              subjectNames: payload.subjectNames,
+            },
+          ),
           emsLineType: 'exam_fee',
         }),
       );
@@ -529,9 +564,14 @@ class FeeManagementService {
           paymentConfigId: paymentConfig?._id,
           referenceNo:
             payload.gatewayPaymentId || payload.referenceNo || undefined,
-          remarks: payload.exam?.name
-            ? `Exam late fee — ${payload.exam.name}`
-            : 'Exam late fee',
+          remarks: this.formatExamReceiptRemarks(
+            'Exam late fee',
+            payload.exam,
+            null,
+            {
+              examType: payload.examType,
+            },
+          ),
           emsLineType: 'late_fee',
         }),
       );
@@ -606,11 +646,14 @@ class FeeManagementService {
         paymentConfigId: paymentConfig?._id,
         referenceNo:
           payload.gatewayPaymentId || payload.referenceNo || undefined,
-        remarks:
-          payload.remarks ||
-          (payload.exam?.name
-            ? `Bank charges — ${payload.exam.name}`
-            : 'Bank charges (online payment)'),
+        remarks: this.formatExamReceiptRemarks(
+          'Bank charges (online payment)',
+          payload.exam,
+          payload.remarks,
+          {
+            examType: payload.examType,
+          },
+        ),
         emsLineType: 'bank_charges',
       }),
     );

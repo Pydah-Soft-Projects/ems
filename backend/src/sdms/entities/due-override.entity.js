@@ -33,6 +33,7 @@ const DueManagementOverride = new EntitySchema({
     condonationPaid: { type: 'boolean', default: false },
     condonationPaidAmount: { type: 'decimal', precision: 10, scale: 2, name: 'condonation_paid_amount', nullable: true },
     condonationRemarks: { type: 'varchar', length: 500, name: 'condonation_remarks', nullable: true },
+    editedAttendancePercentage: { type: 'decimal', precision: 5, scale: 2, name: 'edited_attendance_percentage', nullable: true },
     eligibilityStatus: { type: 'varchar', length: 20, name: 'eligibility_status', nullable: true },
     updatedBy: { type: 'varchar', length: 180, nullable: true },
     createdAt: { type: 'datetime', createDate: true },

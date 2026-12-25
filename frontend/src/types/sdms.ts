@@ -194,6 +194,7 @@ export interface SdmsDueOverrideRecord {
   condonationPaid: boolean;
   condonationPaidAmount?: number | string | null;
   condonationRemarks?: string | null;
+  editedAttendancePercentage?: number | string | null;
   eligibilityStatus: 'eligible' | 'blocked' | 'detained' | null;
   updatedBy: string | null;
   createdAt: string;

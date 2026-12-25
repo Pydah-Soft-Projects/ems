@@ -1369,6 +1369,9 @@ class SdmsService {
         if (!colNames.has('condonation_remarks')) {
             await this.dataSource.query('ALTER TABLE due_management_overrides ADD COLUMN condonation_remarks VARCHAR(500) NULL AFTER condonation_paid_amount');
         }
+        if (!colNames.has('edited_attendance_percentage')) {
+            await this.dataSource.query('ALTER TABLE due_management_overrides ADD COLUMN edited_attendance_percentage DECIMAL(5,2) NULL AFTER condonation_remarks');
+        }
         const indexes = await this.dataSource.query('SHOW INDEX FROM due_management_overrides');
         const indexNames = new Set(indexes.map((idx) => idx.Key_name));
         if (indexNames.has('IDX_due_override_student')) {
@@ -1549,13 +1552,32 @@ class SdmsService {
                 ? Number(payload.condonationPaidAmount)
                 : existing?.condonationPaidAmount ?? null
             : null;
-        const condonationRemarks = condonationEnabled
+        let condonationRemarks = condonationEnabled
             ? payload.condonationRemarks !== undefined
                 ? (payload.condonationRemarks ? String(payload.condonationRemarks).trim() : null)
                 : existing?.condonationRemarks ?? null
             : null;
+        const editedAttendancePercentage =
+            payload.editedAttendancePercentage !== undefined
+                ? (payload.editedAttendancePercentage !== null && String(payload.editedAttendancePercentage).trim() !== ''
+                    ? Number(payload.editedAttendancePercentage)
+                    : null)
+                : (existing?.editedAttendancePercentage ?? null);
 
         const updatedBy = user?.fullName || user?.name || user?.email || user?.username || null;
+        if (
+            condonationEnabled &&
+            condonationPaid &&
+            condonationAmount != null &&
+            condonationPaidAmount != null &&
+            Number(condonationPaidAmount) < Number(condonationAmount) &&
+            !condonationRemarks
+        ) {
+            throw AppError.badRequest('Remarks are mandatory when paid amount is less than the condonation amount.');
+        }
+        if (condonationRemarks && updatedBy && !condonationRemarks.includes(`— by ${updatedBy}`)) {
+            condonationRemarks = `${condonationRemarks} — by ${updatedBy}`;
+        }
 
         // If feeStatus is explicitly changed from Due Management, update SDMS students table directly
         let sdmsLookup = null;
@@ -1615,6 +1637,7 @@ class SdmsService {
             existing.condonationPaid = condonationPaid;
             existing.condonationPaidAmount = condonationPaidAmount;
             existing.condonationRemarks = condonationRemarks;
+            existing.editedAttendancePercentage = editedAttendancePercentage;
             existing.eligibilityStatus = eligibilityStatus;
             existing.updatedBy = updatedBy;
             return this.dueOverrideRepo.save(existing);
@@ -1632,6 +1655,7 @@ class SdmsService {
             condonationPaid,
             condonationPaidAmount,
             condonationRemarks,
+            editedAttendancePercentage,
             eligibilityStatus,
             updatedBy,
         });
@@ -1744,11 +1768,32 @@ class SdmsService {
                     ? Number(payload.condonationPaidAmount)
                     : existing?.condonationPaidAmount ?? null
                 : null;
-            const condonationRemarks = condonationEnabled
+            let condonationRemarks = condonationEnabled
                 ? payload.condonationRemarks !== undefined
                     ? (payload.condonationRemarks ? String(payload.condonationRemarks).trim() : null)
                     : existing?.condonationRemarks ?? null
                 : null;
+            if (
+                condonationEnabled &&
+                condonationPaid &&
+                condonationAmount != null &&
+                condonationPaidAmount != null &&
+                Number(condonationPaidAmount) < Number(condonationAmount) &&
+                !condonationRemarks
+            ) {
+                throw AppError.badRequest(
+                    `Remarks are mandatory for ${pinNo || admissionNumber || `student #${studentId}`} when paid amount is less than condonation amount.`,
+                );
+            }
+            if (condonationRemarks && updatedBy && !condonationRemarks.includes(`— by ${updatedBy}`)) {
+                condonationRemarks = `${condonationRemarks} — by ${updatedBy}`;
+            }
+            const editedAttendancePercentage =
+                payload.editedAttendancePercentage !== undefined
+                    ? (payload.editedAttendancePercentage !== null && String(payload.editedAttendancePercentage).trim() !== ''
+                        ? Number(payload.editedAttendancePercentage)
+                        : null)
+                    : (existing?.editedAttendancePercentage ?? null);
 
             let sdmsPermitDate = null;
             if (sdmsRow?.studentData) {
@@ -1789,6 +1834,7 @@ class SdmsService {
                 existing.condonationPaid = condonationPaid;
                 existing.condonationPaidAmount = condonationPaidAmount;
                 existing.condonationRemarks = condonationRemarks;
+                existing.editedAttendancePercentage = editedAttendancePercentage;
                 existing.eligibilityStatus = eligibilityStatus;
                 existing.updatedBy = updatedBy;
                 toSave.push(existing);
@@ -1807,6 +1853,7 @@ class SdmsService {
                         condonationPaid,
                         condonationPaidAmount,
                         condonationRemarks,
+                        editedAttendancePercentage,
                         eligibilityStatus,
                         updatedBy,
                     }),
