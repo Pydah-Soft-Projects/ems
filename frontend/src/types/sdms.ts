@@ -80,6 +80,7 @@ export interface SdmsStudent {
   admissionNumber: string | null;
   pinNo: string | null;
   college: string | null;
+  collegeId?: number | null;
   course: string | null;
   branch: string | null;
   batch: string | null;
@@ -93,6 +94,9 @@ export interface SdmsStudent {
   studentMobile?: string | null;
   preferredMobileNumber?: string | null;
   email?: string | null;
+  attendancePercentage?: number | null;
+  attendancePresent?: number | null;
+  attendanceTotal?: number | null;
 }
 
 export interface SdmsEvent {
@@ -154,6 +158,7 @@ export interface SdmsStudentListResponse {
     branches: string[];
     sections: string[];
   };
+  attendanceWarning?: string;
 }
 
 export interface SdmsStudentFilters {
@@ -161,6 +166,7 @@ export interface SdmsStudentFilters {
   course?: string;
   branch?: string;
   batch?: string;
+  academicYear?: string;
   currentYear?: number;
   currentSemester?: number;
   section?: string;
@@ -168,6 +174,8 @@ export interface SdmsStudentFilters {
   pinNo?: string;
   feeStatus?: string;
   excludeAdmissionCancelled?: boolean;
+  includeAttendance?: boolean;
+  useAcademicYearBatch?: boolean;
   search?: string;
   page?: number;
   limit?: number;
@@ -176,12 +184,38 @@ export interface SdmsStudentFilters {
 export interface SdmsDueOverrideRecord {
   id: number;
   studentId: number | null;
+  academicYearId?: number | null;
+  academicYearLabel?: string | null;
+  semester?: number | null;
   pinNo: string | null;
   admissionNumber: string | null;
   condonationEnabled: boolean;
   condonationAmount: number | string | null;
   condonationPaid: boolean;
-  eligibilityStatus: 'eligible' | 'blocked' | null;
+  condonationPaidAmount?: number | string | null;
+  condonationRemarks?: string | null;
+  editedAttendancePercentage?: number | string | null;
+  eligibilityStatus: 'eligible' | 'blocked' | 'detained' | null;
+  updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CondonationSlab {
+  minPercent: number;
+  maxPercent: number;
+  amount: number;
+}
+
+export interface CollegeCondonationConfig {
+  id: number;
+  collegeId: number | null;
+  collegeName: string;
+  academicYearId: number | null;
+  academicYearLabel: string | null;
+  slabs: CondonationSlab[];
+  markBelowMinAsDetained: boolean;
+  detainedThreshold: number | null;
   updatedBy: string | null;
   createdAt: string;
   updatedAt: string;

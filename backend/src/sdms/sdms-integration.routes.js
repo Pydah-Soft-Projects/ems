@@ -127,6 +127,40 @@ function createSdmsIntegrationRoutes(services) {
     }),
   );
 
+  /**
+   * POST /api/sdms-integration/students/:identifier/exams/:examId/record-payment
+   * Records a completed SDMS/mobile app exam payment in EMS MySQL idempotently.
+   */
+  router.post(
+    '/students/:identifier/exams/:examId/record-payment',
+    asyncHandler(async (req, res) => {
+      const examId = parseInt(String(req.params.examId), 10);
+      if (!examId) {
+        throw AppError.badRequest('Invalid examId');
+      }
+      const examType = req.body?.examType
+        ? normalizeExamType(req.body.examType)
+        : undefined;
+
+      res.json(
+        await services.exam.recordPaymentFromSdms(
+          decodeURIComponent(String(req.params.identifier)),
+          examId,
+          {
+            examType,
+            amountPaid: req.body?.amountPaid,
+            transactionReference: req.body?.transactionReference,
+            receiptNumber: req.body?.receiptNumber,
+            paymentMethod: req.body?.paymentMethod,
+            collectedBy: req.body?.collectedBy,
+            mongoTransactionId: req.body?.mongoTransactionId,
+            paidAt: req.body?.paidAt,
+          },
+        ),
+      );
+    }),
+  );
+
   return router;
 }
 

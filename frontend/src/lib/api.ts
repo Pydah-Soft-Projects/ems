@@ -87,6 +87,8 @@ import {
   SdmsEvent,
   SdmsStudentFilters,
   SdmsDueOverrideRecord,
+  CollegeCondonationConfig,
+  CondonationSlab,
 } from '@/types/sdms';
 import {
   Professional,
@@ -683,12 +685,19 @@ export const api = {
     return request<SdmsStudent>(`/sdms/students/${id}`);
   },
 
-  getDueOverrides() {
-    return request<SdmsDueOverrideRecord[]>('/sdms/due-overrides');
+  getDueOverrides(filters?: { academicYearId?: number; semester?: number }) {
+    const params = new URLSearchParams();
+    if (filters?.academicYearId != null) params.set('academicYearId', String(filters.academicYearId));
+    if (filters?.semester != null) params.set('semester', String(filters.semester));
+    const q = params.toString() ? `?${params.toString()}` : '';
+    return request<SdmsDueOverrideRecord[]>(`/sdms/due-overrides${q}`);
   },
 
   saveDueOverride(payload: {
     studentId?: number | null;
+    academicYearId?: number | null;
+    academicYearLabel?: string | null;
+    semester?: number | null;
     pinNo?: string | null;
     admissionNumber?: string | null;
     feeStatus?: string | null;
@@ -697,6 +706,11 @@ export const api = {
     condonationEnabled?: boolean;
     condonationAmount?: number | string | null;
     condonationPaid?: boolean;
+    condonationPaidAmount?: number | string | null;
+    condonationRemarks?: string | null;
+    editedAttendancePercentage?: number | string | null;
+    eligibilityStatus?: 'eligible' | 'blocked' | 'detained';
+    isDetained?: boolean;
   }) {
     return request<SdmsDueOverrideRecord>('/sdms/due-overrides/student', {
       method: 'PUT',
@@ -707,6 +721,9 @@ export const api = {
   saveDueOverridesBulk(
     items: Array<{
       studentId?: number | null;
+      academicYearId?: number | null;
+      academicYearLabel?: string | null;
+      semester?: number | null;
       pinNo?: string | null;
       admissionNumber?: string | null;
       feeStatus?: string | null;
@@ -715,12 +732,44 @@ export const api = {
       condonationEnabled?: boolean;
       condonationAmount?: number | string | null;
       condonationPaid?: boolean;
+      condonationPaidAmount?: number | string | null;
+      condonationRemarks?: string | null;
+      editedAttendancePercentage?: number | string | null;
+      eligibilityStatus?: 'eligible' | 'blocked' | 'detained';
+      isDetained?: boolean;
     }>,
   ) {
     return request<SdmsDueOverrideRecord[]>('/sdms/due-overrides/bulk', {
       method: 'POST',
       body: JSON.stringify({ items }),
     });
+  },
+
+  getCondonationConfigs(academicYearId?: number) {
+    const q = academicYearId != null ? `?academicYearId=${academicYearId}` : '';
+    return request<CollegeCondonationConfig[]>(`/sdms/condonation-configs${q}`);
+  },
+
+  saveCondonationConfig(payload: {
+    collegeId: number;
+    collegeName?: string;
+    academicYearId: number;
+    academicYearLabel?: string;
+    slabs: CondonationSlab[];
+    markBelowMinAsDetained: boolean;
+    detainedThreshold?: number | null;
+  }) {
+    return request<CollegeCondonationConfig>('/sdms/condonation-configs', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteCondonationConfig(collegeId: number, academicYearId: number) {
+    return request<{ deleted: boolean; collegeId: number; academicYearId: number }>(
+      `/sdms/condonation-configs/${collegeId}/${academicYearId}`,
+      { method: 'DELETE' },
+    );
   },
 
   getSdmsEvents(filters: {

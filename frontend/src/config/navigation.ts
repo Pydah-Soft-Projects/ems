@@ -305,14 +305,14 @@ export const navigation: NavGroup[] = [
     ],
   },
   {
-    title: 'Due Management',
+    title: 'Dues and Condonations',
     icon: 'due-management',
     collapsible: false,
     items: [
       {
         href: '/dashboard/due-management',
-        label: 'Due Management',
-        description: 'SDMS fee status (Due, No Due, Permitted with date & reason)',
+        label: 'Dues and Condonations',
+        description: 'Fee dues, attendance condonations, and college slab configuration',
         icon: 'due-management',
         privilege: ['due_management:read', 'due_management:write'],
       },

@@ -49,6 +49,23 @@ module.exports = () => ({
     name: process.env.STUDENT_DB_NAME || 'student_database',
     ssl: (process.env.STUDENT_DB_SSL || 'true') === 'true',
   },
+  academicDb: {
+    host:
+      process.env.ACADEMIC_DB_HOST ||
+      process.env.STUDENT_DB_HOST ||
+      'student-database.cfu0qmo26gh3.ap-south-1.rds.amazonaws.com',
+    port: parseInt(
+      process.env.ACADEMIC_DB_PORT || process.env.STUDENT_DB_PORT || '3306',
+      10,
+    ),
+    user: process.env.ACADEMIC_DB_USER || process.env.STUDENT_DB_USER || 'admin',
+    password:
+      process.env.ACADEMIC_DB_PASSWORD || process.env.STUDENT_DB_PASSWORD || '',
+    name: process.env.ACADEMIC_DB_NAME || 'academic_portal',
+    ssl:
+      (process.env.ACADEMIC_DB_SSL || process.env.STUDENT_DB_SSL || 'true') ===
+      'true',
+  },
   simulate: {
     useSqlite: process.env.SIMULATE_USE_SQLITE === 'true',
     sqlitePath: process.env.SIMULATE_SQLITE_PATH || './data/simulate.sqlite',

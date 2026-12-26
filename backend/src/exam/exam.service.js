@@ -3803,6 +3803,152 @@ class ExamService {
     }
 
     /**
+     * Record an exam-fee payment completed in SDMS / Campo Buddy mobile app
+     * into EMS MySQL (`payments` + `exam_fee_records`) idempotently.
+     * Skips syncing back to Fee Management MongoDB since SDMS already wrote it.
+     */
+    async recordPaymentFromSdms(
+        identifier,
+        examId,
+        {
+            examType,
+            amountPaid,
+            transactionReference,
+            receiptNumber,
+            paymentMethod,
+            collectedBy,
+            mongoTransactionId,
+            paidAt,
+        } = {},
+    ) {
+        const cleanRef = transactionReference ? String(transactionReference).trim() : '';
+
+        if (cleanRef) {
+            const existingTxn = await this.paymentRepo.findOne({
+                where: { transactionReference: cleanRef, status: PaymentStatus.SUCCESS },
+                relations: ['feeRecord'],
+            });
+            if (existingTxn) {
+                if (existingTxn.feeRecord && existingTxn.feeRecord.status !== FeeStatus.PAID) {
+                    existingTxn.feeRecord.status = FeeStatus.PAID;
+                    await this.feeRecordRepo.save(existingTxn.feeRecord);
+                }
+                return {
+                    success: true,
+                    alreadyRecorded: true,
+                    paymentId: existingTxn.id,
+                    feeRecordId: existingTxn.feeRecordId,
+                    receiptNumber: existingTxn.receiptNumber,
+                };
+            }
+        }
+
+        const student = await this.sdms.resolveStudentByIdentifier(identifier);
+        const rollCandidates = Array.from(
+            new Set(
+                [this.resolveRoll(student), student.pinNo, student.admissionNumber, identifier]
+                    .map((v) => String(v || '').trim())
+                    .filter(Boolean),
+            ),
+        );
+
+        let feeRecord = null;
+        if (rollCandidates.length > 0) {
+            feeRecord = await this.feeRecordRepo
+                .createQueryBuilder('f')
+                .where('f.examId = :examId', { examId })
+                .andWhere('LOWER(f.studentRollNumber) IN (:...rolls)', {
+                    rolls: rollCandidates.map((r) => r.toLowerCase()),
+                })
+                .orderBy('f.id', 'DESC')
+                .getOne();
+        }
+
+        if (!feeRecord) {
+            const applied = await this.createStudentApplication(examId, student.id, {
+                examType,
+                declarationAccepted: true,
+                consentAccepted: true,
+            });
+            feeRecord = applied?.feeRecord || null;
+        }
+
+        if (!feeRecord) {
+            throw AppError.notFound('Exam fee record not found for student');
+        }
+
+        const existingPaid = await this.paymentRepo.findOne({
+            where: { feeRecordId: feeRecord.id, status: PaymentStatus.SUCCESS },
+            order: { id: 'DESC' },
+        });
+        if (existingPaid) {
+            if (feeRecord.status !== FeeStatus.PAID) {
+                feeRecord.status = FeeStatus.PAID;
+                await this.feeRecordRepo.save(feeRecord);
+            }
+            return {
+                success: true,
+                alreadyRecorded: true,
+                paymentId: existingPaid.id,
+                feeRecordId: feeRecord.id,
+                receiptNumber: existingPaid.receiptNumber,
+            };
+        }
+
+        let resolvedReceipt = receiptNumber ? String(receiptNumber).trim() : '';
+        if (!resolvedReceipt) {
+            resolvedReceipt = `SDMS-${cleanRef || Date.now()}`;
+        } else {
+            const dupReceipt = await this.paymentRepo.findOne({
+                where: { receiptNumber: resolvedReceipt },
+            });
+            if (dupReceipt) {
+                resolvedReceipt = `${resolvedReceipt}-SDMS-${Date.now()}`;
+            }
+        }
+
+        const paidAmount =
+            Number(amountPaid) > 0 ? Number(amountPaid) : Number(feeRecord.totalAmount);
+
+        const newPayment = this.paymentRepo.create({
+            feeRecordId: feeRecord.id,
+            amountPaid: paidAmount,
+            paymentMode: PaymentMode.ONLINE,
+            paymentMethod: paymentMethod || PaymentMethod.UPI,
+            status: PaymentStatus.SUCCESS,
+            paidAt: paidAt ? new Date(paidAt) : new Date(),
+            receiptNumber: resolvedReceipt,
+            transactionReference: cleanRef || null,
+            collectedBy: collectedBy || 'SDMS Mobile App',
+            collectorUsername: null,
+            remarks: 'Synced from SDMS Mobile App',
+            gatewayResponse: JSON.stringify({
+                provider: 'ppg',
+                source: 'sdms_app',
+                paymentId: cleanRef || null,
+                feeManagement: {
+                    synced: true,
+                    transactionId: mongoTransactionId || null,
+                    receiptNumber: receiptNumber || null,
+                    syncedAt: new Date().toISOString(),
+                },
+            }),
+        });
+
+        const savedPayment = await this.paymentRepo.save(newPayment);
+        feeRecord.status = FeeStatus.PAID;
+        await this.feeRecordRepo.save(feeRecord);
+
+        return {
+            success: true,
+            alreadyRecorded: false,
+            paymentId: savedPayment.id,
+            feeRecordId: feeRecord.id,
+            receiptNumber: savedPayment.receiptNumber,
+        };
+    }
+
+    /**
      * Post exam-fee collection to Fee Management (append-only).
      * Exam-fee payments split into Exam Fee (EXM01) + Late Fee (LTF) lines;
      * UPI convenience-fee companion payments post under Bank Charges (BNKCH).
@@ -3821,6 +3967,33 @@ class ExamService {
         } catch {
             student = null;
         }
+        let subjectNames = [];
+        const appliedExamType = String(feeRecord.examType || feeRecord.exam?.type || '').trim().toLowerCase();
+        if (
+            !isBankCharges &&
+            (appliedExamType === ExamType.SUPPLY || appliedExamType === ExamType.SPECIAL_SUPPLY) &&
+            Array.isArray(feeRecord.selectedSubjectIds) &&
+            feeRecord.selectedSubjectIds.length > 0
+        ) {
+            const wantedIds = new Set(feeRecord.selectedSubjectIds.map((id) => Number(id)));
+            const loadedSubjects = Array.isArray(feeRecord.exam?.examSubjects) && feeRecord.exam.examSubjects.length > 0
+                ? feeRecord.exam.examSubjects
+                : (feeRecord.examId
+                    ? await this.examSubjectRepo.find({
+                          where: { examId: feeRecord.examId },
+                          relations: ['subject'],
+                      })
+                    : []);
+            const seenNames = new Set();
+            for (const es of loadedSubjects) {
+                if (!wantedIds.has(Number(es.subjectId))) continue;
+                const sName = es.subject?.name ? String(es.subject.name).trim() : null;
+                if (sName && !seenNames.has(sName)) {
+                    seenNames.add(sName);
+                    subjectNames.push(sName);
+                }
+            }
+        }
         try {
             const payload = {
                 emsPaymentId: payment.id,
@@ -3832,6 +4005,8 @@ class ExamService {
                 studentName: feeRecord.studentName,
                 studentRollNumber: feeRecord.studentRollNumber,
                 exam: feeRecord.exam,
+                examType: feeRecord.examType || feeRecord.exam?.type,
+                subjectNames,
                 collectedBy: payment.collectedBy,
                 collectorUsername: payment.collectorUsername,
                 referenceNo: payment.transactionReference || extras.referenceNo,

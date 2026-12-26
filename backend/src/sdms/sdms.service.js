@@ -2,6 +2,7 @@
 
 const { In } = require('typeorm');
 const { AppError } = require('../common/errors');
+const { queryAcademic } = require('../database/academic-pool');
 const { SdmsCollege } = require('./entities/college.entity');
 const { SdmsCourse } = require('./entities/course.entity');
 const { SdmsCourseBranch } = require('./entities/course-branch.entity');
@@ -436,18 +437,32 @@ class SdmsService {
                 qb.andWhere('s.branch = :branch', { branch: filters.branch });
             }
         }
+        const ayMatch =
+            filters.useAcademicYearBatch && filters.academicYear
+                ? String(filters.academicYear).trim().match(/^(\d{4})/)
+                : null;
+        const ayStartYear = ayMatch ? Number(ayMatch[1]) : null;
+
         if (filters.batch) {
             qb.andWhere('s.batch = :batch', { batch: filters.batch });
+        } else if (ayStartYear && filters.currentYear) {
+            const derivedBatch = String(ayStartYear - Number(filters.currentYear) + 1);
+            qb.andWhere('s.batch = :derivedBatch', { derivedBatch });
+        } else if (ayStartYear) {
+            qb.andWhere('CAST(s.batch AS UNSIGNED) <= :ayStartYear', { ayStartYear });
         }
-        if (filters.currentYear) {
-            qb.andWhere('s.current_year = :currentYear', {
-                currentYear: filters.currentYear,
-            });
-        }
-        if (filters.currentSemester) {
-            qb.andWhere('s.current_semester = :currentSemester', {
-                currentSemester: filters.currentSemester,
-            });
+
+        if (!ayStartYear) {
+            if (filters.currentYear) {
+                qb.andWhere('s.current_year = :currentYear', {
+                    currentYear: filters.currentYear,
+                });
+            }
+            if (filters.currentSemester) {
+                qb.andWhere('s.current_semester = :currentSemester', {
+                    currentSemester: filters.currentSemester,
+                });
+            }
         }
         if (filters.section) {
             qb.andWhere('s.section = :section', { section: filters.section });
@@ -522,7 +537,46 @@ class SdmsService {
                 permitRemarks,
             };
         });
+
+        let attendanceWarning = null;
+        if (filters.includeAttendance && items.length > 0 && filters.currentSemester) {
+            const studentIds = items
+                .map((it) => Number(it.id))
+                .filter((id) => Number.isInteger(id) && id > 0);
+            const attendanceMap = await this.fetchStudentSemesterAttendanceMap(
+                studentIds,
+                filters.currentSemester,
+                filters.currentYear,
+                filters.academicYear,
+            );
+            if (attendanceMap.error) {
+                attendanceWarning = attendanceMap.error;
+            }
+            for (const item of items) {
+                const stats = attendanceMap.byStudentId.get(Number(item.id));
+                if (stats && stats.totalConducted > 0) {
+                    item.attendancePercentage =
+                        Math.round((stats.presentCount / stats.totalConducted) * 1000) / 10;
+                    item.attendancePresent = stats.presentCount;
+                    item.attendanceTotal = stats.totalConducted;
+                } else {
+                    item.attendancePercentage = null;
+                    item.attendancePresent = null;
+                    item.attendanceTotal = null;
+                }
+            }
+        }
         const collegeEntities = await this.listColleges(true);
+        const collegeIdByName = new Map();
+        for (const c of collegeEntities) {
+            if (c.name) {
+                collegeIdByName.set(String(c.name).trim().toLowerCase(), Number(c.id));
+            }
+        }
+        for (const item of items) {
+            const cName = item.college ? String(item.college).trim().toLowerCase() : '';
+            item.collegeId = cName ? (collegeIdByName.get(cName) ?? null) : null;
+        }
         const selectedCollegeObj = filters.college
             ? collegeEntities.find((c) => c.name === filters.college)
             : null;
@@ -581,7 +635,61 @@ class SdmsService {
             totalPages: Math.ceil(total / limit) || 1,
             feeStatusSummary,
             availableFilters,
+            ...(attendanceWarning ? { attendanceWarning } : {}),
         };
+    }
+    async fetchStudentSemesterAttendanceMap(studentIds, semesterNumber, yearOfStudy = null, academicYearLabel = null) {
+        const byStudentId = new Map();
+        if (!Array.isArray(studentIds) || studentIds.length === 0 || !semesterNumber) {
+            return { byStudentId, error: null };
+        }
+        try {
+            for (let i = 0; i < studentIds.length; i += 500) {
+                const chunk = studentIds.slice(i, i + 500);
+                const placeholders = chunk.map(() => '?').join(',');
+                const where = [
+                    "cs.status <> 'cancelled'",
+                    `aps.student_db_id IN (${placeholders})`,
+                    'p.semester_number = ?',
+                ];
+                const params = [...chunk, Number(semesterNumber)];
+                if (yearOfStudy != null && Number.isFinite(Number(yearOfStudy))) {
+                    where.push('p.year_of_study = ?');
+                    params.push(Number(yearOfStudy));
+                }
+                if (academicYearLabel && String(academicYearLabel).trim() !== '') {
+                    where.push('p.academic_year_label = ?');
+                    params.push(String(academicYearLabel).trim());
+                }
+                const rows = await queryAcademic(
+                    `
+                    SELECT
+                      aps.student_db_id AS studentId,
+                      COUNT(DISTINCT cs.id) AS totalConducted,
+                      SUM(CASE WHEN aps.status IN ('present', 'od') THEN 1 ELSE 0 END) AS presentCount
+                    FROM ap_attendance_post_students aps
+                    INNER JOIN ap_attendance_posts ap ON ap.id = aps.attendance_post_id
+                    INNER JOIN ap_class_sessions cs ON cs.id = ap.class_session_id
+                    INNER JOIN ap_timetable_plans p ON p.id = cs.plan_id
+                    WHERE ${where.join(' AND ')}
+                    GROUP BY aps.student_db_id
+                    `,
+                    params,
+                );
+                for (const row of rows) {
+                    byStudentId.set(Number(row.studentId), {
+                        totalConducted: Number(row.totalConducted || 0),
+                        presentCount: Number(row.presentCount || 0),
+                    });
+                }
+            }
+            return { byStudentId, error: null };
+        } catch (err) {
+            return {
+                byStudentId,
+                error: err?.message || 'Unable to fetch attendance from Academic Portal database.',
+            };
+        }
     }
     async findStudentByPin(pinNo) {
         const pin = pinNo.trim();
@@ -1228,6 +1336,9 @@ class SdmsService {
             CREATE TABLE IF NOT EXISTS due_management_overrides (
                 id INT AUTO_INCREMENT PRIMARY KEY,
                 studentId INT NULL,
+                academic_year_id INT NULL,
+                academic_year_label VARCHAR(32) NULL,
+                semester INT NULL,
                 pinNo VARCHAR(80) NULL,
                 admissionNumber VARCHAR(100) NULL,
                 condonationEnabled TINYINT(1) NOT NULL DEFAULT 0,
@@ -1237,18 +1348,53 @@ class SdmsService {
                 updatedBy VARCHAR(180) NULL,
                 createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-                UNIQUE KEY IDX_due_override_student (studentId),
+                UNIQUE KEY IDX_due_override_student_ay_sem (studentId, academic_year_id, semester),
                 KEY IDX_due_override_pin (pinNo)
             )
         `);
+        const cols = await this.dataSource.query('SHOW COLUMNS FROM due_management_overrides');
+        const colNames = new Set(cols.map((c) => c.Field));
+        if (!colNames.has('academic_year_id')) {
+            await this.dataSource.query('ALTER TABLE due_management_overrides ADD COLUMN academic_year_id INT NULL AFTER studentId');
+        }
+        if (!colNames.has('academic_year_label')) {
+            await this.dataSource.query('ALTER TABLE due_management_overrides ADD COLUMN academic_year_label VARCHAR(32) NULL AFTER academic_year_id');
+        }
+        if (!colNames.has('semester')) {
+            await this.dataSource.query('ALTER TABLE due_management_overrides ADD COLUMN semester INT NULL AFTER academic_year_label');
+        }
+        if (!colNames.has('condonation_paid_amount')) {
+            await this.dataSource.query('ALTER TABLE due_management_overrides ADD COLUMN condonation_paid_amount DECIMAL(10,2) NULL AFTER condonationPaid');
+        }
+        if (!colNames.has('condonation_remarks')) {
+            await this.dataSource.query('ALTER TABLE due_management_overrides ADD COLUMN condonation_remarks VARCHAR(500) NULL AFTER condonation_paid_amount');
+        }
+        if (!colNames.has('edited_attendance_percentage')) {
+            await this.dataSource.query('ALTER TABLE due_management_overrides ADD COLUMN edited_attendance_percentage DECIMAL(5,2) NULL AFTER condonation_remarks');
+        }
+        const indexes = await this.dataSource.query('SHOW INDEX FROM due_management_overrides');
+        const indexNames = new Set(indexes.map((idx) => idx.Key_name));
+        if (indexNames.has('IDX_due_override_student')) {
+            await this.dataSource.query('ALTER TABLE due_management_overrides DROP INDEX IDX_due_override_student');
+        }
+        if (!indexNames.has('IDX_due_override_student_ay_sem')) {
+            await this.dataSource.query('ALTER TABLE due_management_overrides ADD UNIQUE KEY IDX_due_override_student_ay_sem (studentId, academic_year_id, semester)');
+        }
         this._dueTableEnsured = true;
     }
 
-    async listDueOverrides() {
+    async listDueOverrides(filters = {}) {
         if (!this.dueOverrideRepo)
             return [];
         await this.ensureDueOverrideTable();
-        return this.dueOverrideRepo.find();
+        const where = {};
+        if (filters.academicYearId != null && Number.isFinite(Number(filters.academicYearId))) {
+            where.academicYearId = Number(filters.academicYearId);
+        }
+        if (filters.semester != null && Number.isFinite(Number(filters.semester))) {
+            where.semester = Number(filters.semester);
+        }
+        return this.dueOverrideRepo.find({ where });
     }
 
     /**
@@ -1357,6 +1503,15 @@ class SdmsService {
             payload.studentId !== undefined && payload.studentId !== null && payload.studentId !== ''
                 ? Number(payload.studentId)
                 : null;
+        const academicYearId =
+            payload.academicYearId !== undefined && payload.academicYearId !== null && payload.academicYearId !== ''
+                ? Number(payload.academicYearId)
+                : null;
+        const academicYearLabel = payload.academicYearLabel ? String(payload.academicYearLabel).trim() : null;
+        const semester =
+            payload.semester !== undefined && payload.semester !== null && payload.semester !== ''
+                ? Number(payload.semester)
+                : null;
         const pinNo = payload.pinNo ? String(payload.pinNo).trim() : null;
         const admissionNumber = payload.admissionNumber ? String(payload.admissionNumber).trim() : null;
         if (!studentId && !pinNo && !admissionNumber) {
@@ -1364,14 +1519,18 @@ class SdmsService {
         }
 
         let existing = null;
+        const scopeWhere = {};
+        if (academicYearId != null) scopeWhere.academicYearId = academicYearId;
+        if (semester != null) scopeWhere.semester = semester;
+
         if (studentId) {
-            existing = await this.dueOverrideRepo.findOne({ where: { studentId } });
+            existing = await this.dueOverrideRepo.findOne({ where: { studentId, ...scopeWhere } });
         }
         if (!existing && pinNo) {
-            existing = await this.dueOverrideRepo.findOne({ where: { pinNo } });
+            existing = await this.dueOverrideRepo.findOne({ where: { pinNo, ...scopeWhere } });
         }
         if (!existing && admissionNumber) {
-            existing = await this.dueOverrideRepo.findOne({ where: { admissionNumber } });
+            existing = await this.dueOverrideRepo.findOne({ where: { admissionNumber, ...scopeWhere } });
         }
 
         const condonationEnabled =
@@ -1388,8 +1547,37 @@ class SdmsService {
                 ? Boolean(payload.condonationPaid)
                 : Boolean(existing?.condonationPaid)
             : false;
+        const condonationPaidAmount = condonationEnabled
+            ? payload.condonationPaidAmount !== undefined && payload.condonationPaidAmount !== null && payload.condonationPaidAmount !== ''
+                ? Number(payload.condonationPaidAmount)
+                : existing?.condonationPaidAmount ?? null
+            : null;
+        let condonationRemarks = condonationEnabled
+            ? payload.condonationRemarks !== undefined
+                ? (payload.condonationRemarks ? String(payload.condonationRemarks).trim() : null)
+                : existing?.condonationRemarks ?? null
+            : null;
+        const editedAttendancePercentage =
+            payload.editedAttendancePercentage !== undefined
+                ? (payload.editedAttendancePercentage !== null && String(payload.editedAttendancePercentage).trim() !== ''
+                    ? Number(payload.editedAttendancePercentage)
+                    : null)
+                : (existing?.editedAttendancePercentage ?? null);
 
         const updatedBy = user?.fullName || user?.name || user?.email || user?.username || null;
+        if (
+            condonationEnabled &&
+            condonationPaid &&
+            condonationAmount != null &&
+            condonationPaidAmount != null &&
+            Number(condonationPaidAmount) < Number(condonationAmount) &&
+            !condonationRemarks
+        ) {
+            throw AppError.badRequest('Remarks are mandatory when paid amount is less than the condonation amount.');
+        }
+        if (condonationRemarks && updatedBy && !condonationRemarks.includes(`— by ${updatedBy}`)) {
+            condonationRemarks = `${condonationRemarks} — by ${updatedBy}`;
+        }
 
         // If feeStatus is explicitly changed from Due Management, update SDMS students table directly
         let sdmsLookup = null;
@@ -1439,11 +1627,17 @@ class SdmsService {
 
         if (existing) {
             existing.studentId = studentId ?? existing.studentId;
+            existing.academicYearId = academicYearId ?? existing.academicYearId;
+            existing.academicYearLabel = academicYearLabel ?? existing.academicYearLabel;
+            existing.semester = semester ?? existing.semester;
             existing.pinNo = pinNo ?? existing.pinNo;
             existing.admissionNumber = admissionNumber ?? existing.admissionNumber;
             existing.condonationEnabled = condonationEnabled;
             existing.condonationAmount = condonationAmount;
             existing.condonationPaid = condonationPaid;
+            existing.condonationPaidAmount = condonationPaidAmount;
+            existing.condonationRemarks = condonationRemarks;
+            existing.editedAttendancePercentage = editedAttendancePercentage;
             existing.eligibilityStatus = eligibilityStatus;
             existing.updatedBy = updatedBy;
             return this.dueOverrideRepo.save(existing);
@@ -1451,11 +1645,17 @@ class SdmsService {
 
         const created = this.dueOverrideRepo.create({
             studentId,
+            academicYearId,
+            academicYearLabel,
+            semester,
             pinNo,
             admissionNumber,
             condonationEnabled,
             condonationAmount,
             condonationPaid,
+            condonationPaidAmount,
+            condonationRemarks,
+            editedAttendancePercentage,
             eligibilityStatus,
             updatedBy,
         });
@@ -1480,7 +1680,7 @@ class SdmsService {
             .map((it) => (it.studentId != null && it.studentId !== '' ? Number(it.studentId) : null))
             .filter((id) => Number.isInteger(id) && id > 0);
 
-        const existingByStudentId = new Map();
+        const existingByKey = new Map();
         const sdmsStudentById = new Map();
         if (studentIds.length > 0) {
             const [existingRows, sdmsRows] = await Promise.all([
@@ -1494,7 +1694,8 @@ class SdmsService {
             ]);
             for (const row of existingRows) {
                 if (row.studentId != null) {
-                    existingByStudentId.set(Number(row.studentId), row);
+                    const k = `${row.studentId}|${row.academicYearId ?? ''}|${row.semester ?? ''}`;
+                    existingByKey.set(k, row);
                 }
             }
             for (const s of sdmsRows) {
@@ -1508,12 +1709,24 @@ class SdmsService {
                 payload.studentId !== undefined && payload.studentId !== null && payload.studentId !== ''
                     ? Number(payload.studentId)
                     : null;
+            const academicYearId =
+                payload.academicYearId !== undefined && payload.academicYearId !== null && payload.academicYearId !== ''
+                    ? Number(payload.academicYearId)
+                    : null;
+            const academicYearLabel = payload.academicYearLabel ? String(payload.academicYearLabel).trim() : null;
+            const semester =
+                payload.semester !== undefined && payload.semester !== null && payload.semester !== ''
+                    ? Number(payload.semester)
+                    : null;
             const pinNo = payload.pinNo ? String(payload.pinNo).trim() : null;
             const admissionNumber = payload.admissionNumber ? String(payload.admissionNumber).trim() : null;
             if (!studentId && !pinNo && !admissionNumber)
                 continue;
 
-            const existing = studentId ? existingByStudentId.get(studentId) : null;
+            const lookupKey = studentId
+                ? `${studentId}|${academicYearId ?? ''}|${semester ?? ''}`
+                : null;
+            const existing = lookupKey ? existingByKey.get(lookupKey) : null;
             const sdmsRow = studentId ? sdmsStudentById.get(studentId) : null;
             if (payload.feeStatus !== undefined && payload.feeStatus !== null && sdmsRow) {
                 const nextStatus = String(payload.feeStatus).trim().toLowerCase();
@@ -1548,6 +1761,39 @@ class SdmsService {
                     ? Boolean(payload.condonationPaid)
                     : Boolean(existing?.condonationPaid)
                 : false;
+            const condonationPaidAmount = condonationEnabled
+                ? payload.condonationPaidAmount !== undefined &&
+                  payload.condonationPaidAmount !== null &&
+                  payload.condonationPaidAmount !== ''
+                    ? Number(payload.condonationPaidAmount)
+                    : existing?.condonationPaidAmount ?? null
+                : null;
+            let condonationRemarks = condonationEnabled
+                ? payload.condonationRemarks !== undefined
+                    ? (payload.condonationRemarks ? String(payload.condonationRemarks).trim() : null)
+                    : existing?.condonationRemarks ?? null
+                : null;
+            if (
+                condonationEnabled &&
+                condonationPaid &&
+                condonationAmount != null &&
+                condonationPaidAmount != null &&
+                Number(condonationPaidAmount) < Number(condonationAmount) &&
+                !condonationRemarks
+            ) {
+                throw AppError.badRequest(
+                    `Remarks are mandatory for ${pinNo || admissionNumber || `student #${studentId}`} when paid amount is less than condonation amount.`,
+                );
+            }
+            if (condonationRemarks && updatedBy && !condonationRemarks.includes(`— by ${updatedBy}`)) {
+                condonationRemarks = `${condonationRemarks} — by ${updatedBy}`;
+            }
+            const editedAttendancePercentage =
+                payload.editedAttendancePercentage !== undefined
+                    ? (payload.editedAttendancePercentage !== null && String(payload.editedAttendancePercentage).trim() !== ''
+                        ? Number(payload.editedAttendancePercentage)
+                        : null)
+                    : (existing?.editedAttendancePercentage ?? null);
 
             let sdmsPermitDate = null;
             if (sdmsRow?.studentData) {
@@ -1563,7 +1809,10 @@ class SdmsService {
             const normalizedFee = String(sdmsRow?.feeStatus ?? payload.feeStatus ?? '').trim().toLowerCase();
             const permitEndingDate = sdmsPermitDate || (payload.permitEndingDate ? String(payload.permitEndingDate).trim() : null);
             let eligibilityStatus = 'blocked';
-            if (condonationEnabled && condonationAmount != null && Number(condonationAmount) > 0 && !condonationPaid) {
+            if (payload.eligibilityStatus === 'detained' || payload.isDetained) {
+                eligibilityStatus = 'detained';
+            }
+            else if (condonationEnabled && condonationAmount != null && Number(condonationAmount) > 0 && !condonationPaid) {
                 eligibilityStatus = 'blocked';
             }
             else if (normalizedFee === 'no due') {
@@ -1575,11 +1824,17 @@ class SdmsService {
 
             if (existing) {
                 existing.studentId = studentId ?? existing.studentId;
+                existing.academicYearId = academicYearId ?? existing.academicYearId;
+                existing.academicYearLabel = academicYearLabel ?? existing.academicYearLabel;
+                existing.semester = semester ?? existing.semester;
                 existing.pinNo = pinNo ?? existing.pinNo;
                 existing.admissionNumber = admissionNumber ?? existing.admissionNumber;
                 existing.condonationEnabled = condonationEnabled;
                 existing.condonationAmount = condonationAmount;
                 existing.condonationPaid = condonationPaid;
+                existing.condonationPaidAmount = condonationPaidAmount;
+                existing.condonationRemarks = condonationRemarks;
+                existing.editedAttendancePercentage = editedAttendancePercentage;
                 existing.eligibilityStatus = eligibilityStatus;
                 existing.updatedBy = updatedBy;
                 toSave.push(existing);
@@ -1588,11 +1843,17 @@ class SdmsService {
                 toSave.push(
                     this.dueOverrideRepo.create({
                         studentId,
+                        academicYearId,
+                        academicYearLabel,
+                        semester,
                         pinNo,
                         admissionNumber,
                         condonationEnabled,
                         condonationAmount,
                         condonationPaid,
+                        condonationPaidAmount,
+                        condonationRemarks,
+                        editedAttendancePercentage,
                         eligibilityStatus,
                         updatedBy,
                     }),
@@ -1663,6 +1924,22 @@ class SdmsService {
             if (!override && lookupAdm) {
                 override = await this.dueOverrideRepo.findOne({ where: { admissionNumber: lookupAdm } });
             }
+        }
+
+        // 0) Check Detained status first
+        if (override?.eligibilityStatus === 'detained') {
+            return {
+                blocked: true,
+                canApply: false,
+                asOfDate: asOf,
+                totalDue: 0,
+                currency: 'INR',
+                byHead: [],
+                byTerm: [],
+                message: 'Student is marked Detained due to attendance shortage in Dues & Condonations.',
+                verification: { matched: true, notes: ['due_management_detained'] },
+                skipped: false,
+            };
         }
 
         // 1) Check Condonation first: if enabled with amount > 0 and Not Paid => Blocked
@@ -1755,6 +2032,272 @@ class SdmsService {
             verification: { matched: true, notes: [`due_management_${effectiveStatus || 'due'}`] },
             skipped: false,
         };
+    }
+
+    async ensureCondonationConfigTable() {
+        if (this._condonationConfigTableEnsured || !this.dataSource)
+            return;
+        await this.dataSource.query(`
+            CREATE TABLE IF NOT EXISTS due_condonation_configs (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                college_id INT NOT NULL,
+                college_name VARCHAR(255) NULL,
+                academic_year_id INT NOT NULL,
+                academic_year_label VARCHAR(32) NULL,
+                slabs_json LONGTEXT NOT NULL,
+                mark_below_min_as_detained TINYINT(1) NOT NULL DEFAULT 0,
+                detained_threshold DECIMAL(5,2) NULL,
+                updated_by VARCHAR(180) NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY UQ_due_condonation_college_ay (college_id, academic_year_id)
+            )
+        `);
+        const cols = await this.dataSource.query('SHOW COLUMNS FROM due_condonation_configs');
+        const colNames = new Set(cols.map((c) => c.Field));
+        if (!colNames.has('academic_year_id')) {
+            await this.dataSource.query('ALTER TABLE due_condonation_configs ADD COLUMN academic_year_id INT NULL AFTER college_id');
+        }
+        if (!colNames.has('academic_year_label')) {
+            await this.dataSource.query('ALTER TABLE due_condonation_configs ADD COLUMN academic_year_label VARCHAR(32) NULL AFTER academic_year_id');
+        }
+        // Backfill college_id or academic_year_id for any legacy rows
+        await this.dataSource.query(`
+            UPDATE due_condonation_configs c
+            LEFT JOIN colleges col
+              ON LOWER(TRIM(col.name)) COLLATE utf8mb4_unicode_ci = LOWER(TRIM(c.college_name)) COLLATE utf8mb4_unicode_ci
+            SET c.college_id = col.id
+            WHERE (c.college_id IS NULL OR c.college_id = 0) AND col.id IS NOT NULL
+        `);
+        const activeYears = await this.listAcademicYears(true);
+        const fallbackYear = activeYears[0] || (await this.listAcademicYears(false))[0];
+        if (fallbackYear) {
+            await this.dataSource.query(
+                `UPDATE due_condonation_configs SET academic_year_id = ?, academic_year_label = COALESCE(academic_year_label, ?) WHERE academic_year_id IS NULL OR academic_year_id = 0`,
+                [fallbackYear.id, fallbackYear.yearLabel],
+            );
+        }
+        const indexes = await this.dataSource.query('SHOW INDEX FROM due_condonation_configs');
+        const indexNames = new Set(indexes.map((idx) => idx.Key_name));
+        if (indexNames.has('UQ_due_condonation_college')) {
+            await this.dataSource.query('ALTER TABLE due_condonation_configs DROP INDEX UQ_due_condonation_college');
+        }
+        if (!indexNames.has('UQ_due_condonation_college_ay')) {
+            await this.dataSource.query('ALTER TABLE due_condonation_configs ADD UNIQUE KEY UQ_due_condonation_college_ay (college_id, academic_year_id)');
+        }
+        this._condonationConfigTableEnsured = true;
+    }
+
+    _mapCondonationConfigRow(row) {
+        let slabs = [];
+        try {
+            const parsed = JSON.parse(row.slabs_json || '[]');
+            if (Array.isArray(parsed)) {
+                slabs = parsed
+                    .map((s) => ({
+                        minPercent: Number(s.minPercent),
+                        maxPercent: Number(s.maxPercent),
+                        amount: Number(s.amount),
+                    }))
+                    .filter(
+                        (s) =>
+                            Number.isFinite(s.minPercent) &&
+                            Number.isFinite(s.maxPercent) &&
+                            Number.isFinite(s.amount),
+                    )
+                    .sort((a, b) => b.minPercent - a.minPercent);
+            }
+        } catch {
+            slabs = [];
+        }
+        return {
+            id: row.id,
+            collegeId: row.college_id != null ? Number(row.college_id) : null,
+            collegeName: row.resolved_college_name || row.college_name || '',
+            academicYearId: row.academic_year_id != null ? Number(row.academic_year_id) : null,
+            academicYearLabel: row.resolved_year_label || row.academic_year_label || null,
+            slabs,
+            markBelowMinAsDetained: Boolean(row.mark_below_min_as_detained),
+            detainedThreshold:
+                row.detained_threshold != null ? Number(row.detained_threshold) : null,
+            updatedBy: row.updated_by || null,
+            createdAt: row.created_at,
+            updatedAt: row.updated_at,
+        };
+    }
+
+    async listCondonationConfigs(filters = {}) {
+        if (!this.dataSource) return [];
+        await this.ensureCondonationConfigTable();
+        const where = [];
+        const params = [];
+        if (filters.academicYearId != null && Number.isFinite(Number(filters.academicYearId))) {
+            where.push('c.academic_year_id = ?');
+            params.push(Number(filters.academicYearId));
+        }
+        const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+        const rows = await this.dataSource.query(
+            `
+            SELECT c.*,
+                   col.name AS resolved_college_name,
+                   ay.year_label AS resolved_year_label
+            FROM due_condonation_configs c
+            LEFT JOIN colleges col ON col.id = c.college_id
+            LEFT JOIN academic_years ay ON ay.id = c.academic_year_id
+            ${whereSql}
+            ORDER BY COALESCE(col.name, c.college_name) ASC, ay.year_label DESC
+            `,
+            params,
+        );
+        return rows.map((row) => this._mapCondonationConfigRow(row));
+    }
+
+    async saveCondonationConfig(payload = {}, user = null) {
+        if (!this.dataSource) {
+            throw AppError.badRequest('Student database not configured');
+        }
+        await this.ensureCondonationConfigTable();
+        let collegeId =
+            payload.collegeId !== undefined && payload.collegeId !== null && payload.collegeId !== ''
+                ? Number(payload.collegeId)
+                : null;
+        let collegeName = payload.collegeName ? String(payload.collegeName).trim() : '';
+
+        if (!collegeId && collegeName) {
+            const collegeEntity = await this.collegeRepo.findOne({
+                where: { name: collegeName },
+                select: ['id', 'name'],
+            });
+            if (collegeEntity) {
+                collegeId = Number(collegeEntity.id);
+                collegeName = collegeEntity.name;
+            }
+        } else if (collegeId && !collegeName) {
+            const collegeEntity = await this.collegeRepo.findOne({
+                where: { id: collegeId },
+                select: ['id', 'name'],
+            });
+            if (collegeEntity) {
+                collegeName = collegeEntity.name;
+            }
+        }
+        if (!collegeId || !Number.isInteger(collegeId)) {
+            throw AppError.badRequest('collegeId is required');
+        }
+
+        const academicYearId =
+            payload.academicYearId !== undefined && payload.academicYearId !== null && payload.academicYearId !== ''
+                ? Number(payload.academicYearId)
+                : null;
+        if (!academicYearId || !Number.isInteger(academicYearId)) {
+            throw AppError.badRequest('academicYearId is required');
+        }
+        let academicYearLabel = payload.academicYearLabel ? String(payload.academicYearLabel).trim() : null;
+        if (!academicYearLabel) {
+            const ay = await this.academicYearRepo.findOne({
+                where: { id: academicYearId },
+                select: ['id', 'yearLabel'],
+            });
+            academicYearLabel = ay ? ay.yearLabel : null;
+        }
+
+        const rawSlabs = Array.isArray(payload.slabs) ? payload.slabs : [];
+        const normalizedSlabs = rawSlabs.map((slab, idx) => {
+            const minPercent = Number(slab?.minPercent);
+            const maxPercent = Number(slab?.maxPercent);
+            const amount = Number(slab?.amount);
+            if (!Number.isFinite(minPercent) || minPercent < 0 || minPercent > 100) {
+                throw AppError.badRequest(`Slab #${idx + 1}: minPercent must be between 0 and 100`);
+            }
+            if (!Number.isFinite(maxPercent) || maxPercent <= minPercent || maxPercent > 100) {
+                throw AppError.badRequest(`Slab #${idx + 1}: maxPercent must be greater than minPercent and at most 100`);
+            }
+            if (!Number.isFinite(amount) || amount < 0) {
+                throw AppError.badRequest(`Slab #${idx + 1}: amount must be 0 or greater`);
+            }
+            return {
+                minPercent: Math.round(minPercent * 100) / 100,
+                maxPercent: Math.round(maxPercent * 100) / 100,
+                amount: Math.round(amount * 100) / 100,
+            };
+        });
+        normalizedSlabs.sort((a, b) => b.minPercent - a.minPercent);
+
+        const markBelowMinAsDetained = Boolean(payload.markBelowMinAsDetained);
+        let detainedThreshold = null;
+        if (
+            payload.detainedThreshold !== undefined &&
+            payload.detainedThreshold !== null &&
+            String(payload.detainedThreshold).trim() !== ''
+        ) {
+            const val = Number(payload.detainedThreshold);
+            if (!Number.isFinite(val) || val < 0 || val > 100) {
+                throw AppError.badRequest('detainedThreshold must be between 0 and 100');
+            }
+            detainedThreshold = Math.round(val * 100) / 100;
+        } else if (markBelowMinAsDetained && normalizedSlabs.length > 0) {
+            detainedThreshold = normalizedSlabs[normalizedSlabs.length - 1].minPercent;
+        }
+
+        const updatedBy =
+            user?.fullName || user?.name || user?.email || user?.username || null;
+
+        await this.dataSource.query(
+            `
+            INSERT INTO due_condonation_configs
+                (college_id, college_name, academic_year_id, academic_year_label, slabs_json, mark_below_min_as_detained, detained_threshold, updated_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                college_name = VALUES(college_name),
+                academic_year_label = VALUES(academic_year_label),
+                slabs_json = VALUES(slabs_json),
+                mark_below_min_as_detained = VALUES(mark_below_min_as_detained),
+                detained_threshold = VALUES(detained_threshold),
+                updated_by = VALUES(updated_by)
+            `,
+            [
+                collegeId,
+                collegeName || null,
+                academicYearId,
+                academicYearLabel,
+                JSON.stringify(normalizedSlabs),
+                markBelowMinAsDetained ? 1 : 0,
+                detainedThreshold,
+                updatedBy,
+            ],
+        );
+
+        const rows = await this.dataSource.query(
+            `
+            SELECT c.*,
+                   col.name AS resolved_college_name,
+                   ay.year_label AS resolved_year_label
+            FROM due_condonation_configs c
+            LEFT JOIN colleges col ON col.id = c.college_id
+            LEFT JOIN academic_years ay ON ay.id = c.academic_year_id
+            WHERE c.college_id = ? AND c.academic_year_id = ?
+            LIMIT 1
+            `,
+            [collegeId, academicYearId],
+        );
+        return rows[0] ? this._mapCondonationConfigRow(rows[0]) : null;
+    }
+
+    async deleteCondonationConfig(collegeId, academicYearId) {
+        if (!this.dataSource) {
+            throw AppError.badRequest('Student database not configured');
+        }
+        await this.ensureCondonationConfigTable();
+        const cid = Number(collegeId);
+        const ayId = Number(academicYearId);
+        if (!Number.isInteger(cid) || !Number.isInteger(ayId)) {
+            throw AppError.badRequest('Valid collegeId and academicYearId are required');
+        }
+        await this.dataSource.query(
+            'DELETE FROM due_condonation_configs WHERE college_id = ? AND academic_year_id = ?',
+            [cid, ayId],
+        );
+        return { deleted: true, collegeId: cid, academicYearId: ayId };
     }
 }
 function createSdmsService(dataSource) {
