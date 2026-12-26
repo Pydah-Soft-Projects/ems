@@ -566,9 +566,9 @@ class SdmsService {
                 }
             }
         }
-        const collegeEntities = await this.listColleges(true);
+        const allCollegeEntities = await this.listColleges(true);
         const collegeIdByName = new Map();
-        for (const c of collegeEntities) {
+        for (const c of allCollegeEntities) {
             if (c.name) {
                 collegeIdByName.set(String(c.name).trim().toLowerCase(), Number(c.id));
             }
@@ -577,25 +577,80 @@ class SdmsService {
             const cName = item.college ? String(item.college).trim().toLowerCase() : '';
             item.collegeId = cName ? (collegeIdByName.get(cName) ?? null) : null;
         }
+        const effectiveAllowedColleges =
+            Array.isArray(filters.allowedColleges) && filters.allowedColleges.length > 0
+                ? filters.allowedColleges
+                : filters.colleges;
+        const allowedCollegeSet =
+            Array.isArray(effectiveAllowedColleges) && effectiveAllowedColleges.length > 0
+                ? new Set(effectiveAllowedColleges.map((n) => String(n).trim().toLowerCase()))
+                : null;
+        const collegeEntities = allowedCollegeSet
+            ? allCollegeEntities.filter((c) =>
+                  allowedCollegeSet.has(String(c.name || '').trim().toLowerCase()),
+              )
+            : allCollegeEntities;
+
         const selectedCollegeObj = filters.college
-            ? collegeEntities.find((c) => c.name === filters.college)
+            ? collegeEntities.find(
+                  (c) =>
+                      String(c.name || '').trim().toLowerCase() ===
+                      String(filters.college).trim().toLowerCase(),
+              )
             : null;
-        const courseEntities = await this.listCourses(
-            selectedCollegeObj ? selectedCollegeObj.id : undefined,
-            true,
-        );
+        const allCourseEntities = selectedCollegeObj
+            ? await this.listCourses(selectedCollegeObj.id, true)
+            : allowedCollegeSet && collegeEntities.length > 0
+              ? (
+                    await Promise.all(
+                        collegeEntities.map((c) => this.listCourses(c.id, true)),
+                    )
+                ).flat()
+              : await this.listCourses(undefined, true);
+        const effectiveAllowedCourses =
+            Array.isArray(filters.allowedCourses) && filters.allowedCourses.length > 0
+                ? filters.allowedCourses
+                : filters.courses;
+        const allowedCourseSet =
+            Array.isArray(effectiveAllowedCourses) && effectiveAllowedCourses.length > 0
+                ? new Set(effectiveAllowedCourses.map((n) => String(n).trim().toLowerCase()))
+                : null;
+        const courseEntities = allowedCourseSet
+            ? allCourseEntities.filter((c) =>
+                  allowedCourseSet.has(String(c.name || '').trim().toLowerCase()),
+              )
+            : allCourseEntities;
+
         const selectedCourseObj = filters.course
-            ? courseEntities.find((c) => c.name === filters.course)
+            ? courseEntities.find(
+                  (c) =>
+                      String(c.name || '').trim().toLowerCase() ===
+                      String(filters.course).trim().toLowerCase(),
+              )
             : null;
-        const branchEntities = selectedCourseObj
+        const allBranchEntities = selectedCourseObj
             ? await this.listBranches(selectedCourseObj.id, true)
-            : filters.college
+            : filters.college || (allowedCourseSet && courseEntities.length > 0)
               ? (
                     await Promise.all(
                         courseEntities.map((c) => this.listBranches(c.id, true)),
                     )
                 ).flat()
               : [];
+        const effectiveAllowedBranches =
+            Array.isArray(filters.allowedBranches) && filters.allowedBranches.length > 0
+                ? filters.allowedBranches
+                : filters.branches;
+        const allowedBranchSet =
+            Array.isArray(effectiveAllowedBranches) && effectiveAllowedBranches.length > 0
+                ? new Set(effectiveAllowedBranches.map((n) => String(n).trim().toLowerCase()))
+                : null;
+        const branchEntities = allowedBranchSet
+            ? allBranchEntities.filter((b) =>
+                  allowedBranchSet.has(String(b.name || '').trim().toLowerCase()),
+              )
+            : allBranchEntities;
+
         const baseFilterQb = this.studentRepo.createQueryBuilder('sf');
         if (filters.excludeAdmissionCancelled) {
             baseFilterQb.andWhere("(sf.student_status IS NULL OR LOWER(TRIM(sf.student_status)) != 'admission cancelled')");
@@ -605,13 +660,19 @@ class SdmsService {
             .select('DISTINCT sf.section', 'val')
             .andWhere("sf.section IS NOT NULL AND sf.section != ''")
             .orderBy('sf.section', 'ASC');
-        if (filters.college) {
+        if (Array.isArray(filters.colleges) && filters.colleges.length > 0) {
+            sectionQb.andWhere('sf.college IN (:...secColleges)', { secColleges: filters.colleges });
+        } else if (filters.college) {
             sectionQb.andWhere('sf.college = :college', { college: filters.college });
         }
-        if (filters.course) {
+        if (Array.isArray(filters.courses) && filters.courses.length > 0) {
+            sectionQb.andWhere('sf.course IN (:...secCourses)', { secCourses: filters.courses });
+        } else if (filters.course) {
             sectionQb.andWhere('sf.course = :course', { course: filters.course });
         }
-        if (filters.branch) {
+        if (Array.isArray(filters.branches) && filters.branches.length > 0) {
+            sectionQb.andWhere('sf.branch IN (:...secBranches)', { secBranches: filters.branches });
+        } else if (filters.branch) {
             sectionQb.andWhere('sf.branch = :branch', { branch: filters.branch });
         }
         if (filters.currentYear) {

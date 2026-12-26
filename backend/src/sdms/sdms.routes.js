@@ -223,32 +223,92 @@ function createSdmsRoutes(services) {
       let targetBranch = req.query.branch;
       let targetBranches = undefined;
 
+      let allowedColleges = [];
+      let allowedCourses = [];
+      let allowedBranches = [];
+
       if (!user?.isSuperAdmin) {
-        if (Array.isArray(user?.collegeNames) && user.collegeNames.length > 0) {
+        allowedColleges = Array.isArray(user?.collegeNames)
+          ? user.collegeNames.filter(Boolean)
+          : [];
+        if (
+          allowedColleges.length === 0 &&
+          Array.isArray(user?.collegeIds) &&
+          user.collegeIds.length > 0
+        ) {
+          const idSet = new Set(user.collegeIds.map(Number));
+          const allColleges = await sdms.listColleges(false);
+          allowedColleges = allColleges
+            .filter((c) => idSet.has(Number(c.id)))
+            .map((c) => c.name)
+            .filter(Boolean);
+        }
+        if (allowedColleges.length > 0) {
+          const allowedLower = new Set(
+            allowedColleges.map((n) => String(n).trim().toLowerCase()),
+          );
           if (targetCollege) {
-            if (!user.collegeNames.includes(targetCollege)) {
+            if (!allowedLower.has(String(targetCollege).trim().toLowerCase())) {
               return res.json({ items: [], total: 0, page: 1, limit: 50, totalPages: 0 });
             }
           } else {
-            targetColleges = user.collegeNames;
+            targetColleges = allowedColleges;
           }
         }
-        if (Array.isArray(user?.courseNames) && user.courseNames.length > 0) {
+
+        allowedCourses = Array.isArray(user?.courseNames)
+          ? user.courseNames.filter(Boolean)
+          : [];
+        if (
+          allowedCourses.length === 0 &&
+          Array.isArray(user?.courseIds) &&
+          user.courseIds.length > 0
+        ) {
+          const idSet = new Set(user.courseIds.map(Number));
+          const allCourses = await sdms.listCourses(undefined, false);
+          allowedCourses = allCourses
+            .filter((c) => idSet.has(Number(c.id)))
+            .map((c) => c.name)
+            .filter(Boolean);
+        }
+        if (allowedCourses.length > 0) {
+          const allowedLower = new Set(
+            allowedCourses.map((n) => String(n).trim().toLowerCase()),
+          );
           if (targetCourse) {
-            if (!user.courseNames.includes(targetCourse)) {
+            if (!allowedLower.has(String(targetCourse).trim().toLowerCase())) {
               return res.json({ items: [], total: 0, page: 1, limit: 50, totalPages: 0 });
             }
           } else {
-            targetCourses = user.courseNames;
+            targetCourses = allowedCourses;
           }
         }
-        if (Array.isArray(user?.branchNames) && user.branchNames.length > 0) {
+
+        allowedBranches = Array.isArray(user?.branchNames)
+          ? user.branchNames.filter(Boolean)
+          : [];
+        if (
+          allowedBranches.length === 0 &&
+          Array.isArray(user?.branchIds) &&
+          user.branchIds.length > 0
+        ) {
+          const idSet = new Set(user.branchIds.map(Number));
+          const allBranches = await sdms.listBranches(undefined, false);
+          allowedBranches = allBranches
+            .filter((b) => idSet.has(Number(b.id)))
+            .map((b) => b.name)
+            .filter(Boolean);
+        }
+        if (allowedBranches.length > 0) {
+          const allowedLower = new Set(
+            allowedBranches.map((n) => String(n).trim().toLowerCase()),
+          );
           if (targetBranch) {
-            if (!user.branchNames.includes(targetBranch)) {
+            if (!allowedLower.has(String(targetBranch).trim().toLowerCase())) {
               return res.json({ items: [], total: 0, page: 1, limit: 50, totalPages: 0 });
             }
           } else {
-            targetBranches = user.branchNames;
+            targetBranches = allowedBranches;
           }
         }
       }
@@ -257,10 +317,13 @@ function createSdmsRoutes(services) {
         await sdms.listStudents({
           college: targetCollege,
           colleges: targetColleges,
+          allowedColleges: allowedColleges.length > 0 ? allowedColleges : undefined,
           course: targetCourse,
           courses: targetCourses,
+          allowedCourses: allowedCourses.length > 0 ? allowedCourses : undefined,
           branch: targetBranch,
           branches: targetBranches,
+          allowedBranches: allowedBranches.length > 0 ? allowedBranches : undefined,
           batch: req.query.batch,
           academicYear: req.query.academicYear,
           currentYear: parseOptionalInt(req.query.currentYear),
