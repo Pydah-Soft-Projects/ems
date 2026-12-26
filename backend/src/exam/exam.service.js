@@ -745,6 +745,7 @@ class ExamService {
             .leftJoinAndSelect('exam.scopes', 'scopes')
             .leftJoinAndSelect('exam.examSubjects', 'examSubjects')
             .leftJoinAndSelect('examSubjects.subject', 'subject')
+            .leftJoinAndSelect('exam.lateFeeSlabs', 'lateFeeSlabs')
             .where('exam.examCategory = :examCategory', { examCategory })
             .orderBy('exam.createdAt', 'DESC');
 

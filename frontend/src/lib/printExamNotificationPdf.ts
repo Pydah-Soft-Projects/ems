@@ -1003,12 +1003,13 @@ export function downloadFeeNotificationPdf(options: FeeNotificationPdfOptions) {
   });
   y += schedRowH;
 
-  // Compute exact dates
+  // Compute exact dates (sort slabs chronologically by fromDate)
+  const sortedSlabs = [...(exam.lateFeeSlabs ?? [])].sort((a, b) =>
+    String(a.fromDate || '').localeCompare(String(b.fromDate || '')),
+  );
   const firstLateDate =
     exam.lateFeeStartDate ||
-    (exam.lateFeeSlabs && exam.lateFeeSlabs.length > 0
-      ? exam.lateFeeSlabs[0].fromDate
-      : null);
+    (sortedSlabs.length > 0 ? sortedSlabs[0].fromDate : null);
   const regularEndRaw = firstLateDate
     ? addDaysIso(firstLateDate, -1)
     : exam.applicationEndDate || null;
@@ -1033,9 +1034,9 @@ export function downloadFeeNotificationPdf(options: FeeNotificationPdfOptions) {
     isBold: true,
   });
 
-  // Row 2: With Late Fee (From - To)
-  if (exam.lateFeeSlabs && exam.lateFeeSlabs.length > 0) {
-    exam.lateFeeSlabs.forEach((slab, sIdx) => {
+  // Row 2+: With Late Fee Slabs (From - To)
+  if (sortedSlabs.length > 0) {
+    sortedSlabs.forEach((slab, sIdx) => {
       const amountStr = `Rs. ${Number(slab.amount).toLocaleString('en-IN')}/-`;
       const slabEnd = slab.toDate || exam.applicationEndDate || null;
       const dateRange =
@@ -1049,7 +1050,7 @@ export function downloadFeeNotificationPdf(options: FeeNotificationPdfOptions) {
 
       scheduleRows.push({
         label:
-          exam.lateFeeSlabs!.length > 1
+          sortedSlabs.length > 1
             ? `With Late Fee of ${amountStr} (Slab ${sIdx + 1})`
             : `With Late Fee of ${amountStr} (From - To)`,
         dateText: dateRange,
