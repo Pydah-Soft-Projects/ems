@@ -1113,6 +1113,54 @@ export default function ReportsPage() {
 
   const displayedPayments = filteredPayments;
 
+  const dayUserWiseSummary = useMemo(() => {
+    if (tab !== 'day') return [];
+    const map = new Map<
+      string,
+      {
+        key: string;
+        userId: string;
+        username: string;
+        totalReceipts: number;
+        cash: number;
+        online: number;
+        totalCollection: number;
+      }
+    >();
+
+    for (const p of displayedPayments) {
+      const userId = String(p.collectorUsername || '').trim() || '-';
+      const username =
+        String(p.collectedBy || '').trim() ||
+        (userId !== '-' ? userId : 'Online / System');
+      const key = `${userId}::${username}`;
+      const amount = Number(getCollectedAmount(p) || 0);
+      const isCash = String(p.paymentMethod || '').trim().toLowerCase() === 'cash';
+
+      const existing = map.get(key) ?? {
+        key,
+        userId,
+        username,
+        totalReceipts: 0,
+        cash: 0,
+        online: 0,
+        totalCollection: 0,
+      };
+      existing.totalReceipts += 1;
+      if (isCash) {
+        existing.cash += amount;
+      } else {
+        existing.online += amount;
+      }
+      existing.totalCollection += amount;
+      map.set(key, existing);
+    }
+
+    return Array.from(map.values()).sort(
+      (a, b) => b.totalCollection - a.totalCollection || a.username.localeCompare(b.username),
+    );
+  }, [tab, displayedPayments]);
+
   function handleExport(format: 'pdf' | 'excel') {
     const isDue = tab === 'due';
     const isExam = tab === 'exam';
@@ -2274,27 +2322,112 @@ export default function ReportsPage() {
               )}
             </div>
           ) : (
-            <DataTable<Payment>
-              columns={paymentColumns}
-              rows={displayedPayments}
-              rowKey={(r) => String(r.id)}
-              loading={loading}
-              monochrome
-              footer={
-                <tr className="font-semibold">
-                  <td colSpan={4} className="px-4 py-3 text-right">
-                    Total fee collected
-                  </td>
-                  <td className="px-4 py-3 text-slate-700">
-                    ₹{formatReportMoney(displayedPayments.reduce(
-                      (total, payment) => total + Number(getActualAmountValue(payment) || 0),
-                      0,
-                    ))}
-                  </td>
-                  <td colSpan={paymentColumns.length - 5} className="px-4 py-3" />
-                </tr>
-              }
-            />
+            <div className="space-y-6">
+              {tab === 'day' ? (
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-3">
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">
+                        User-wise Collection Summary
+                      </h4>
+                      <p className="text-xs text-slate-500">
+                        Summary by collector before detailed statement
+                      </p>
+                    </div>
+                    <span className="rounded-full bg-slate-200/80 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                      {dayUserWiseSummary.length}{' '}
+                      {dayUserWiseSummary.length === 1 ? 'user' : 'users'}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50/60 text-[0.6875rem] uppercase tracking-wide text-slate-500">
+                          <th className="px-4 py-2.5 font-semibold">#</th>
+                          <th className="px-4 py-2.5 font-semibold">User ID</th>
+                          <th className="px-4 py-2.5 font-semibold">Username</th>
+                          <th className="px-4 py-2.5 font-semibold text-right">Total Receipts</th>
+                          <th className="px-4 py-2.5 font-semibold text-right">Cash</th>
+                          <th className="px-4 py-2.5 font-semibold text-right">Online</th>
+                          <th className="px-4 py-2.5 font-semibold text-right">Total Collection</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {dayUserWiseSummary.length === 0 ? (
+                          <tr>
+                            <td colSpan={7} className="px-4 py-6 text-center text-sm text-slate-500">
+                              No user-wise collections found for this date.
+                            </td>
+                          </tr>
+                        ) : (
+                          dayUserWiseSummary.map((row, idx) => (
+                            <tr key={row.key} className="hover:bg-slate-50/70">
+                              <td className="px-4 py-2.5 font-mono text-xs text-slate-400">{idx + 1}</td>
+                              <td className="px-4 py-2.5 font-mono text-xs font-semibold text-slate-700">{row.userId}</td>
+                              <td className="px-4 py-2.5 font-medium text-slate-900">{row.username}</td>
+                              <td className="px-4 py-2.5 text-right font-mono text-xs font-semibold text-slate-700">{row.totalReceipts}</td>
+                              <td className="px-4 py-2.5 text-right font-mono text-xs text-slate-800">₹{formatReportMoney(row.cash)}</td>
+                              <td className="px-4 py-2.5 text-right font-mono text-xs text-slate-800">₹{formatReportMoney(row.online)}</td>
+                              <td className="px-4 py-2.5 text-right font-mono text-sm font-bold text-slate-900">₹{formatReportMoney(row.totalCollection)}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                      {dayUserWiseSummary.length > 0 ? (
+                        <tfoot>
+                          <tr className="border-t border-slate-200 bg-slate-50 text-xs font-bold text-slate-900">
+                            <td colSpan={3} className="px-4 py-2.5 text-right">
+                              Total
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono">
+                              {dayUserWiseSummary.reduce((s, r) => s + r.totalReceipts, 0)}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono">
+                              ₹{formatReportMoney(dayUserWiseSummary.reduce((s, r) => s + r.cash, 0))}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono">
+                              ₹{formatReportMoney(dayUserWiseSummary.reduce((s, r) => s + r.online, 0))}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono text-sm font-extrabold">
+                              ₹{formatReportMoney(dayUserWiseSummary.reduce((s, r) => s + r.totalCollection, 0))}
+                            </td>
+                          </tr>
+                        </tfoot>
+                      ) : null}
+                    </table>
+                  </div>
+                </div>
+              ) : null}
+
+              <div>
+                {tab === 'day' ? (
+                  <h4 className="mb-2 text-sm font-bold text-slate-900">
+                    Detailed statement
+                  </h4>
+                ) : null}
+                <DataTable<Payment>
+                  columns={paymentColumns}
+                  rows={displayedPayments}
+                  rowKey={(r) => String(r.id)}
+                  loading={loading}
+                  monochrome
+                  footer={
+                    <tr className="font-semibold">
+                      <td colSpan={4} className="px-4 py-3 text-right">
+                        Total fee collected
+                      </td>
+                      <td className="px-4 py-3 text-slate-700">
+                        ₹{formatReportMoney(displayedPayments.reduce(
+                          (total, payment) => total + Number(getActualAmountValue(payment) || 0),
+                          0,
+                        ))}
+                      </td>
+                      <td colSpan={paymentColumns.length - 5} className="px-4 py-3" />
+                    </tr>
+                  }
+                />
+              </div>
+            </div>
           )}
         </div>
       </div>
