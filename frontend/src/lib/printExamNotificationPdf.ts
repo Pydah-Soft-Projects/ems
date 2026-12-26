@@ -95,6 +95,17 @@ function fmtDate(value: string | null | undefined): string {
   }
 }
 
+function addDaysIso(value: string | null | undefined, days: number): string | null {
+  if (!value) return null;
+  const match = String(value).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const dt = match
+    ? new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
+    : new Date(value);
+  if (Number.isNaN(dt.getTime())) return null;
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
 function getDayOfWeek(dateStr: string): string {
   try {
     const match = String(dateStr).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -981,57 +992,93 @@ export function downloadFeeNotificationPdf(options: FeeNotificationPdfOptions) {
   doc.setDrawColor(0, 0, 0);
   doc.setLineWidth(0.8);
   doc.rect(xStart, y, contentWidth, schedRowH, 'S');
+  doc.line(xStart + schedCol1W, y, xStart + schedCol1W, y + schedRowH);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(0, 0, 0);
   doc.text('FEE REGISTRATION STAGE / SLAB', xStart + 10, y + 15);
-  doc.text('LAST DATE / PERIOD', xStart + schedCol1W + schedCol2W / 2, y + 15, {
+  doc.text('DATE / PERIOD', xStart + schedCol1W + schedCol2W / 2, y + 15, {
     align: 'center',
   });
   y += schedRowH;
 
-  // Slabs
+  // Compute exact dates
+  const firstLateDate =
+    exam.lateFeeStartDate ||
+    (exam.lateFeeSlabs && exam.lateFeeSlabs.length > 0
+      ? exam.lateFeeSlabs[0].fromDate
+      : null);
+  const regularEndRaw = firstLateDate
+    ? addDaysIso(firstLateDate, -1)
+    : exam.applicationEndDate || null;
+  const regularEndDate =
+    exam.applicationStartDate &&
+    regularEndRaw &&
+    regularEndRaw < exam.applicationStartDate
+      ? exam.applicationStartDate
+      : regularEndRaw;
+
   const scheduleRows: Array<{ label: string; dateText: string; isBold?: boolean }> = [];
 
-  // Without Late Fee
+  // Row 1: Without Late Fee (From - To)
   scheduleRows.push({
-    label: 'Without Late Fee (Regular Payment Period)',
+    label: 'Without Late Fee (From - To)',
     dateText:
-      exam.applicationStartDate && exam.applicationEndDate
-        ? `${fmtDate(exam.applicationStartDate)} to ${fmtDate(exam.applicationEndDate)}`
-        : exam.applicationEndDate
-          ? `Up to ${fmtDate(exam.applicationEndDate)}`
+      exam.applicationStartDate && regularEndDate
+        ? `${fmtDate(exam.applicationStartDate)} to ${fmtDate(regularEndDate)}`
+        : regularEndDate
+          ? `Up to ${fmtDate(regularEndDate)}`
           : 'As announced',
     isBold: true,
   });
 
-  // Late Fee Slabs
+  // Row 2: With Late Fee (From - To)
   if (exam.lateFeeSlabs && exam.lateFeeSlabs.length > 0) {
     exam.lateFeeSlabs.forEach((slab, sIdx) => {
       const amountStr = `Rs. ${Number(slab.amount).toLocaleString('en-IN')}/-`;
+      const slabEnd = slab.toDate || exam.applicationEndDate || null;
       const dateRange =
-        slab.fromDate && slab.toDate
-          ? `${fmtDate(slab.fromDate)} to ${fmtDate(slab.toDate)}`
-          : slab.toDate
-            ? `Up to ${fmtDate(slab.toDate)}`
+        slab.fromDate && slabEnd
+          ? `${fmtDate(slab.fromDate)} to ${fmtDate(slabEnd)}`
+          : slabEnd
+            ? `Up to ${fmtDate(slabEnd)}`
             : slab.fromDate
               ? `From ${fmtDate(slab.fromDate)} onwards`
               : 'As scheduled';
 
       scheduleRows.push({
-        label: `With Late Fee of ${amountStr} (Slab ${sIdx + 1})`,
+        label:
+          exam.lateFeeSlabs!.length > 1
+            ? `With Late Fee of ${amountStr} (Slab ${sIdx + 1})`
+            : `With Late Fee of ${amountStr} (From - To)`,
         dateText: dateRange,
       });
     });
   } else if (exam.lateFeeStartDate) {
     scheduleRows.push({
-      label: 'With Standard Late Fee',
-      dateText: `From ${fmtDate(exam.lateFeeStartDate)} onwards`,
+      label: 'With Late Fee (From - To)',
+      dateText: exam.applicationEndDate
+        ? `${fmtDate(exam.lateFeeStartDate)} to ${fmtDate(exam.applicationEndDate)}`
+        : `From ${fmtDate(exam.lateFeeStartDate)} onwards`,
+    });
+  } else {
+    scheduleRows.push({
+      label: 'With Late Fee (From - To)',
+      dateText: '—',
     });
   }
 
-  // Exam Commencement
+  // Row 3: Last Exam Apply Date
+  scheduleRows.push({
+    label: 'Last Exam Apply Date',
+    dateText: exam.applicationEndDate
+      ? fmtDate(exam.applicationEndDate)
+      : 'As announced',
+    isBold: true,
+  });
+
+  // Exam Commencement (if configured)
   if (exam.examinationStartDate) {
     scheduleRows.push({
       label: 'Commencement of Examinations (Tentative)',
@@ -1048,6 +1095,7 @@ export function downloadFeeNotificationPdf(options: FeeNotificationPdfOptions) {
       doc.rect(xStart, y, contentWidth, schedRowH, 'FD');
     }
     doc.rect(xStart, y, contentWidth, schedRowH, 'S');
+    doc.line(xStart + schedCol1W, y, xStart + schedCol1W, y + schedRowH);
 
     doc.setFont('helvetica', r.isBold ? 'bold' : 'normal');
     doc.setFontSize(8.5);
