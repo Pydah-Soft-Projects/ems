@@ -1323,7 +1323,38 @@ export default function ReportsPage() {
             lateFee: formatReportMoney(totalLate),
           },
         ],
-        detailedSectionTitle: 'Detailed statement - batch wise',
+        ...(tab === 'day' && dayUserWiseSummary.length > 0
+        ? {
+            userWiseSummaryTitle: 'User-wise collection summary',
+            userWiseSummary: [
+              ...dayUserWiseSummary.map((row) => ({
+                userId: row.userId,
+                username: row.username,
+                totalReceipts: String(row.totalReceipts),
+                cash: formatReportMoney(row.cash),
+                online: formatReportMoney(row.online),
+                totalCollection: formatReportMoney(row.totalCollection),
+              })),
+              {
+                userId: '',
+                username: 'Total',
+                totalReceipts: String(
+                  dayUserWiseSummary.reduce((s, r) => s + r.totalReceipts, 0),
+                ),
+                cash: formatReportMoney(
+                  dayUserWiseSummary.reduce((s, r) => s + r.cash, 0),
+                ),
+                online: formatReportMoney(
+                  dayUserWiseSummary.reduce((s, r) => s + r.online, 0),
+                ),
+                totalCollection: formatReportMoney(
+                  dayUserWiseSummary.reduce((s, r) => s + r.totalCollection, 0),
+                ),
+              },
+            ],
+          }
+        : {}),
+      detailedSectionTitle: 'Detailed statement - batch wise',
         sections: [...batchGroups.entries()]
           .sort(([a], [b]) => sortBatchKeys(a, b))
           .flatMap(([batch, records]) => {
@@ -1671,6 +1702,37 @@ export default function ReportsPage() {
           lateFee: formatReportMoney(totalLate),
         },
       ],
+      ...(tab === 'day' && dayUserWiseSummary.length > 0
+        ? {
+            userWiseSummaryTitle: 'User-wise collection summary',
+            userWiseSummary: [
+              ...dayUserWiseSummary.map((row) => ({
+                userId: row.userId,
+                username: row.username,
+                totalReceipts: String(row.totalReceipts),
+                cash: formatReportMoney(row.cash),
+                online: formatReportMoney(row.online),
+                totalCollection: formatReportMoney(row.totalCollection),
+              })),
+              {
+                userId: '',
+                username: 'Total',
+                totalReceipts: String(
+                  dayUserWiseSummary.reduce((s, r) => s + r.totalReceipts, 0),
+                ),
+                cash: formatReportMoney(
+                  dayUserWiseSummary.reduce((s, r) => s + r.cash, 0),
+                ),
+                online: formatReportMoney(
+                  dayUserWiseSummary.reduce((s, r) => s + r.online, 0),
+                ),
+                totalCollection: formatReportMoney(
+                  dayUserWiseSummary.reduce((s, r) => s + r.totalCollection, 0),
+                ),
+              },
+            ],
+          }
+        : {}),
       detailedSectionTitle: 'Detailed statement - batch wise',
       sections: [...batchGroups.entries()]
         .sort(([a], [b]) => sortBatchKeys(a, b))

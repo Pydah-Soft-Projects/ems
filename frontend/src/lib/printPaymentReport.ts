@@ -16,6 +16,15 @@ export type PaymentReportExamSummaryRow = {
   lateFee: string;
 };
 
+export type PaymentReportUserWiseRow = {
+  userId: string;
+  username: string;
+  totalReceipts: string;
+  cash: string;
+  online: string;
+  totalCollection: string;
+};
+
 export type PaymentReportSection = {
   sectionTitle?: string;
   branch?: string;
@@ -37,6 +46,8 @@ export type PaymentReportPdfInput = {
   examSummaryTitle?: string;
   examSummaryColumns?: Column[];
   examSummary?: PaymentReportExamSummaryRow[] | null;
+  userWiseSummaryTitle?: string;
+  userWiseSummary?: PaymentReportUserWiseRow[] | null;
   detailedSectionTitle?: string;
   sections?: PaymentReportSection[];
   branchSections?: PaymentReportSection[];
@@ -258,6 +269,29 @@ export function downloadPaymentReportPdf(input: PaymentReportPdfInput) {
         count: row.count,
         amount: row.amount,
         lateFee: row.lateFee,
+      })),
+      { emphasizeLast: true },
+    );
+  }
+
+  if (input.userWiseSummary && input.userWiseSummary.length) {
+    drawSectionTitle(input.userWiseSummaryTitle || 'User-wise collection summary');
+    drawSimpleTable(
+      [
+        { key: 'userId', label: 'User ID', width: 70 },
+        { key: 'username', label: 'Username', width: 150 },
+        { key: 'totalReceipts', label: 'Receipts', width: 55 },
+        { key: 'cash', label: 'Cash (Rs.)', width: 70 },
+        { key: 'online', label: 'Online (Rs.)', width: 70 },
+        { key: 'totalCollection', label: 'Total (Rs.)', width: 85 },
+      ],
+      input.userWiseSummary.map((row) => ({
+        userId: row.userId,
+        username: row.username,
+        totalReceipts: row.totalReceipts,
+        cash: row.cash,
+        online: row.online,
+        totalCollection: row.totalCollection,
       })),
       { emphasizeLast: true },
     );
