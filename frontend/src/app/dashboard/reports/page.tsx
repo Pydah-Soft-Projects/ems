@@ -205,7 +205,9 @@ function formatReportMoney(value: number) {
 
 function paymentMethodLabel(method: string | null | undefined) {
   const value = String(method || '').trim().toLowerCase();
-  if (value === 'upi') return 'UPI';
+  if (value === 'payment_gateway') return 'Payment Gateway';
+  if (value === 'upi') return 'UPI Manual';
+  if (value === 'rtf') return 'RTF';
   if (value === 'self_online') return 'Self online';
   if (value === 'cash') return 'Cash';
   if (value === 'bank_transfer') return 'Bank transfer';
@@ -429,7 +431,7 @@ export default function ReportsPage() {
   const [selectedExam, setSelectedExam] = useState<number | null>(null);
   const [branchFilter, setBranchFilter] = useState<string>('');
   const [batchFilter, setBatchFilter] = useState<string>('');
-  const [paymentMethodFilter, setPaymentMethodFilter] = useState<'all' | 'cash' | 'upi'>('all');
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState<'all' | 'cash' | 'upi' | 'payment_gateway'>('all');
 
   useEffect(() => {
     let mounted = true;
@@ -1775,11 +1777,12 @@ export default function ReportsPage() {
             <select
               className="h-10 rounded border border-[var(--border)] bg-white px-3 py-2 text-sm text-[var(--foreground)] outline-none shrink-0"
               value={paymentMethodFilter}
-              onChange={(e) => setPaymentMethodFilter(e.target.value as 'all' | 'cash' | 'upi')}
+              onChange={(e) => setPaymentMethodFilter(e.target.value as 'all' | 'cash' | 'upi' | 'payment_gateway')}
             >
               <option value="all">All payment methods</option>
               <option value="cash">Cash</option>
-              <option value="upi">UPI</option>
+              <option value="upi">UPI Manual</option>
+              <option value="payment_gateway">Payment Gateway</option>
             </select>
           ) : null}
 

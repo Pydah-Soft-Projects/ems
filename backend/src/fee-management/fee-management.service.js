@@ -38,10 +38,15 @@ const LATE_FEE_NAME_REGEX = /^(exam\s*)?late\s*fee$/i;
 const BANK_CHARGES_NAME_REGEX = /^bank\s*charges?$/i;
 
 /**
- * Maps EMS payment method → Fee Management paymentMode enum.
+ * Maps EMS payment method (+ optional mode) → Fee Management paymentMode enum.
  */
-function mapPaymentMode(emsMethod) {
-  switch (String(emsMethod || '').toLowerCase()) {
+function mapPaymentMode(emsMethod, emsMode) {
+  const method = String(emsMethod || '').toLowerCase();
+  const mode = String(emsMode || '').toLowerCase();
+  if (method === 'payment_gateway' || mode === 'online') {
+    return 'Payment Gateway';
+  }
+  switch (method) {
     case 'cash':
       return 'Cash';
     case 'upi':
@@ -52,6 +57,7 @@ function mapPaymentMode(emsMethod) {
     case 'net_banking':
       return 'Net Banking';
     case 'bank_transfer':
+    case 'rtf':
       return 'RTF';
     default:
       return 'Cash';
@@ -315,7 +321,7 @@ class FeeManagementService {
         payload.student?.admissionNumber || payload.admissionNumber || undefined,
       paymentDate: payload.paymentDate || new Date(),
       transactionType: 'DEBIT',
-      paymentMode: mapPaymentMode(payload.paymentMethod),
+      paymentMode: mapPaymentMode(payload.paymentMethod, payload.paymentMode),
       bankName: payload.bankName || undefined,
       referenceNo: payload.referenceNo || undefined,
       referenceDate: payload.referenceDate || undefined,

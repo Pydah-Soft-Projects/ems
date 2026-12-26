@@ -6,11 +6,13 @@ export type PaymentMode = 'online' | 'offline' | 'self_online';
 
 export type PaymentMethod =
   | 'upi'
+  | 'payment_gateway'
   | 'debit_card'
   | 'credit_card'
   | 'net_banking'
   | 'cash'
   | 'bank_transfer'
+  | 'rtf'
   | 'self_online';
 
 export type PaymentStatus =

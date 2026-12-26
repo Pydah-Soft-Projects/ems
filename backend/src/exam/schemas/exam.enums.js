@@ -29,11 +29,13 @@ const PaymentMode = {
 
 const PaymentMethod = {
   UPI: 'upi',
+  PAYMENT_GATEWAY: 'payment_gateway',
   DEBIT_CARD: 'debit_card',
   CREDIT_CARD: 'credit_card',
   NET_BANKING: 'net_banking',
   CASH: 'cash',
   BANK_TRANSFER: 'bank_transfer',
+  RTF: 'rtf',
 };
 
 const PaymentStatus = {

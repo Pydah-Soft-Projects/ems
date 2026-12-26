@@ -61,6 +61,7 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
   const [yearFilter, setYearFilter] = useState<number | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<'active' | 'all'>('active');
   const [paymentMethod, setPaymentMethod] = useState<CollectChannel>('cash');
+  const paymentCategory = paymentMethod === 'cash' ? 'cash' : 'bank';
   const [collectedBy] = useState(
     user?.fullName || user?.username || '',
   );
@@ -1424,86 +1425,49 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
                 {(
                   [
                     ['cash', 'Cash'],
-                    ['bank_transfer', 'Bank'],
-                    ['razorpay', 'UPI'],
-                    ['canara_dynamic_qr', 'Canara QR'],
-                    ['self_online', 'Self Online'],
+                    ['bank', 'Bank'],
                   ] as const
-                ).map(([value, label]) => {
-                  const disabled =
-                    (value === 'razorpay' && !razorpayReady) ||
-                    (value === 'self_online' && !selfOnlineReady) ||
-                    (value === 'canara_dynamic_qr' && !canaraReady);
-                  const title =
-                    value === 'razorpay' && !razorpayReady
-                      ? 'Configure UPI gateway in .env / Settings'
-                      : value === 'self_online' && !selfOnlineReady
-                        ? 'Configure Self Online UPI in Settings'
-                        : value === 'canara_dynamic_qr' && !canaraReady
-                          ? 'Configure Canara Dynamic QR in Settings'
-                          : undefined;
-                  return (
-                    <button
-                      key={value}
-                      type="button"
-                      disabled={disabled}
-                      title={title}
-                      onClick={() => setPaymentMethod(value)}
-                      className={`rounded-lg px-2 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
-                        paymentMethod === value
-                          ? 'bg-[var(--primary)] text-white'
-                          : 'border border-[var(--border)] bg-white text-slate-600'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
+                ).map(([cat, label]) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => {
+                      if (cat === 'cash') {
+                        setPaymentMethod('cash');
+                      } else if (
+                        paymentMethod !== 'upi' &&
+                        paymentMethod !== 'payment_gateway'
+                      ) {
+                        setPaymentMethod('upi');
+                      }
+                    }}
+                    className={`rounded-lg px-2 py-2 text-sm font-semibold transition ${
+                      paymentCategory === cat
+                        ? 'bg-[var(--primary)] text-white'
+                        : 'border border-[var(--border)] bg-white text-slate-600'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
-              
-              {paymentMethod === 'self_online' && (
-                <p className="mt-2 rounded-lg bg-slate-50 px-2.5 py-2 text-xs text-slate-700">
-                  Exact fee amount via college UPI QR. Temporary acknowledgement
-                  first; official receipt after statement verification.
-                </p>
-              )}
-              {!razorpayReady && (
-                <p className="mt-2 text-xs text-amber-700">
-                  UPI Gateway offline — configure in{' '}
-                  <Link
-                    href="/dashboard/settings"
-                    className="font-semibold underline"
+
+              {paymentCategory === 'bank' && (
+                <div className="mt-3 space-y-2 rounded-lg border border-[var(--border)] bg-slate-50/70 p-2.5">
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                    Instrument Details
+                  </label>
+                  <select
+                    value={paymentMethod}
+                    onChange={(e) =>
+                      setPaymentMethod(e.target.value as CollectChannel)
+                    }
+                    className="w-full rounded-lg border border-[var(--border)] bg-white px-3 py-2 text-sm font-medium text-slate-800 outline-none focus:border-[var(--primary)]"
                   >
-                    Settings
-                  </Link>
-                  .
-                </p>
-              )}
-              {!canaraReady && (
-                <p className="mt-2 text-xs text-amber-700">
-                  Canara Dynamic QR offline
-                  {canaraMissing.length
-                    ? ` — missing: ${canaraMissing.join(', ')}`
-                    : ' — complete credentials + OAuth in'}{' '}
-                  <Link
-                    href="/dashboard/settings"
-                    className="font-semibold underline"
-                  >
-                    Settings
-                  </Link>
-                  .
-                </p>
-              )}
-              {canaraReady && canaraMockMode && (
-                <p className="mt-2 text-xs text-amber-700">
-                  Canara ready in <strong>test mode</strong> — bank payments will
-                  not clear fee dues.
-                </p>
-              )}
-              {canaraReady && !canaraMockMode && (
-                <p className="mt-2 text-xs text-slate-600">
-                  Canara ready (live settlement).
-                </p>
+                    <option value="upi">UPI Manual</option>
+                    <option value="payment_gateway">Payment Gateway</option>
+                  </select>
+                </div>
               )}
             </div>
 
@@ -1526,7 +1490,9 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
             </div>
             )}
 
-            {paymentMethod === 'bank_transfer' && (
+            {(paymentMethod === 'upi' ||
+              paymentMethod === 'payment_gateway' ||
+              paymentMethod === 'bank_transfer') && (
               <>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">

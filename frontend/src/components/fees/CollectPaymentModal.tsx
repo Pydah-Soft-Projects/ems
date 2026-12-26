@@ -24,7 +24,8 @@ function money(value: number | string | null | undefined) {
 
 const OFFLINE_METHODS: { value: PaymentMethod; label: string }[] = [
   { value: 'cash', label: 'Cash' },
-  { value: 'bank_transfer', label: 'Bank transfer' },
+  { value: 'upi', label: 'UPI Manual' },
+  { value: 'payment_gateway', label: 'Payment Gateway' },
 ];
 
 interface CollectPaymentModalProps {
@@ -191,7 +192,7 @@ export function CollectPaymentModal({
             Locked to your signed-in account
           </p>
 
-          {paymentMethod === 'bank_transfer' && (
+          {paymentMethod !== 'cash' && (
             <>
               <Input
                 label="Bank name"
