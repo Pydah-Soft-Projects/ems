@@ -1006,7 +1006,20 @@ export default function ReportsPage() {
         render: (r: Payment) => formatFeeValue(getActualAmountValue(r)),
       },
       { key: 'lateFee', header: 'Late fee', render: (r: Payment) => formatFeeValue(r.feeRecord?.lateFee ?? '-') },
-      { key: 'method', header: 'Method', render: (r: Payment) => String(r.paymentMethod) },
+      {
+        key: 'method',
+        header: 'Method',
+        render: (r: Payment) => (
+          <div>
+            <div>{paymentMethodLabel(r.paymentMethod)}</div>
+            {r.transactionReference ? (
+              <div className="text-[11px] font-mono text-slate-500">
+                Ref: {r.transactionReference}
+              </div>
+            ) : null}
+          </div>
+        ),
+      },
       { key: 'txn', header: 'Transaction', render: (r: Payment) => r.transactionReference || '-' },
       { key: 'receipt', header: 'Receipt', render: (r: Payment) => r.receiptNumber || '-' },
     ],
@@ -1535,7 +1548,9 @@ export default function ReportsPage() {
                       amount: formatReportMoney(actualVal),
                       lateFee: formatReportMoney(lateVal),
                       totalPaid: formatReportMoney(totalPaid),
-                      method: paymentMethodLabel(payment.paymentMethod),
+                      method: payment.transactionReference
+                      ? `${paymentMethodLabel(payment.paymentMethod)} (Ref: ${payment.transactionReference})`
+                      : paymentMethodLabel(payment.paymentMethod),
                       paidAt: paymentTimestamp(payment)
                         ? formatPaymentISTDate(paymentTimestamp(payment) as string)
                         : '-',
@@ -1740,7 +1755,9 @@ export default function ReportsPage() {
                     exam: payment.feeRecord?.exam?.name || '-',
                     amount: formatReportMoney(getActualAmountValue(payment)),
                     lateFee: formatReportMoney(Number(payment.feeRecord?.lateFee || 0)),
-                    method: paymentMethodLabel(payment.paymentMethod),
+                    method: payment.transactionReference
+                      ? `${paymentMethodLabel(payment.paymentMethod)} (Ref: ${payment.transactionReference})`
+                      : paymentMethodLabel(payment.paymentMethod),
                     paidAt: paymentTimestamp(payment)
                       ? formatPaymentISTDate(paymentTimestamp(payment) as string)
                       : '-',
