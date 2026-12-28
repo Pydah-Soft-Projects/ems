@@ -4542,7 +4542,7 @@ class ExamService {
             feeRecordId: feeRecord.id,
             amountPaid: feeRecord.totalAmount,
             paymentMode: PaymentMode.ONLINE,
-            paymentMethod: PaymentMethod.UPI,
+            paymentMethod: PaymentMethod.PAYMENT_GATEWAY,
             status: PaymentStatus.SUCCESS,
             paidAt: new Date(),
             receiptNumber,
