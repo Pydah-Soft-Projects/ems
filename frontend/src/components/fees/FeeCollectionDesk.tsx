@@ -528,17 +528,17 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
       return;
     }
 
-    if (paymentMethod === 'razorpay') {
+    if (paymentMethod === 'razorpay' || paymentMethod === 'payment_gateway') {
       if (!razorpayReady) {
         setSaving(false);
         setPayError(
-          'Razorpay is not configured. Enable it under Settings → Razorpay.',
+          'Payment Gateway is not configured. Enable it under Settings → Payment Gateway.',
         );
         return;
       }
       if (pendingToPay.length !== 1) {
         setSaving(false);
-        setPayError('Select exactly one fee row or fee head combination for online UPI payment.');
+        setPayError('Select exactly one fee row or fee head combination for Payment Gateway.');
         return;
       }
       setSaving(false);
@@ -672,7 +672,7 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
       <RazorpayInlinePay
         open={razorpayRecord != null}
         record={razorpayRecord}
-        paymentMethod="upi"
+        paymentMethod="payment_gateway"
         variant="overlay"
         prefillName={displayName}
         prefillContact={
@@ -1472,6 +1472,7 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
             </div>
 
             {paymentMethod !== 'razorpay' &&
+              paymentMethod !== 'payment_gateway' &&
               paymentMethod !== 'self_online' &&
               paymentMethod !== 'canara_dynamic_qr' && (
             <div>
@@ -1491,7 +1492,6 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
             )}
 
             {(paymentMethod === 'upi' ||
-              paymentMethod === 'payment_gateway' ||
               paymentMethod === 'bank_transfer') && (
               <>
                 <div>
@@ -1518,6 +1518,7 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
             )}
 
             {paymentMethod !== 'razorpay' &&
+              paymentMethod !== 'payment_gateway' &&
               paymentMethod !== 'self_online' && (
             <div>
               <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
