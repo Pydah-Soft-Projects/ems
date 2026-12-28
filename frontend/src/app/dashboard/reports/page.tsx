@@ -990,11 +990,26 @@ export default function ReportsPage() {
         header: tab === 'day' ? 'Paid Date' : 'Paid Month',
         render: (r: Payment) => {
           const paidAt = paymentTimestamp(r);
-          return paidAt
+          const dateLabel = paidAt
             ? tab === 'day'
               ? formatPaymentISTDate(paidAt)
               : fmtMonthISO(paidAt)
             : '-';
+          return (
+            <div className="text-center">
+              <div>{dateLabel}</div>
+              {r.transactionReference ? (
+                <>
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 mt-0.5">
+                    Ref
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-700">
+                    {r.transactionReference}
+                  </div>
+                </>
+              ) : null}
+            </div>
+          );
         },
       },
       { key: 'student', header: 'Student', render: (r: Payment) => r.feeRecord?.studentName || '-' },
@@ -1006,20 +1021,7 @@ export default function ReportsPage() {
         render: (r: Payment) => formatFeeValue(getActualAmountValue(r)),
       },
       { key: 'lateFee', header: 'Late fee', render: (r: Payment) => formatFeeValue(r.feeRecord?.lateFee ?? '-') },
-      {
-        key: 'method',
-        header: 'Method',
-        render: (r: Payment) => (
-          <div>
-            <div>{paymentMethodLabel(r.paymentMethod)}</div>
-            {r.transactionReference ? (
-              <div className="text-[11px] font-mono text-slate-500">
-                Ref: {r.transactionReference}
-              </div>
-            ) : null}
-          </div>
-        ),
-      },
+      { key: 'method', header: 'Method', render: (r: Payment) => paymentMethodLabel(r.paymentMethod) },
       { key: 'txn', header: 'Transaction', render: (r: Payment) => r.transactionReference || '-' },
       { key: 'receipt', header: 'Receipt', render: (r: Payment) => r.receiptNumber || '-' },
     ],
@@ -1755,12 +1757,14 @@ export default function ReportsPage() {
                     exam: payment.feeRecord?.exam?.name || '-',
                     amount: formatReportMoney(getActualAmountValue(payment)),
                     lateFee: formatReportMoney(Number(payment.feeRecord?.lateFee || 0)),
-                    method: payment.transactionReference
-                      ? `${paymentMethodLabel(payment.paymentMethod)} (Ref: ${payment.transactionReference})`
-                      : paymentMethodLabel(payment.paymentMethod),
-                    paidAt: paymentTimestamp(payment)
-                      ? formatPaymentISTDate(paymentTimestamp(payment) as string)
-                      : '-',
+                    method: paymentMethodLabel(payment.paymentMethod),
+                    paidAt: (() => {
+                      const ts = paymentTimestamp(payment);
+                      const dateStr = ts ? formatPaymentISTDate(ts as string) : '-';
+                      return payment.transactionReference
+                        ? `${dateStr}\nRef\n${payment.transactionReference}`
+                        : dateStr;
+                    })(),
                   };
                 }),
                 footer: `Subtotal (${batch} - ${examName}): ${sorted.length} payments    Rs. ${formatReportMoney(batchTotal)}`,
