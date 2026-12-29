@@ -3,6 +3,7 @@
 const { EntitySchema } = require('typeorm');
 const { ExamType, ExamStatus } = require('./exam.enums');
 const { dateTransformer } = require('../../common/date-transformer');
+const { nullableJsonTransformer } = require('../../common/json-transformer');
 
 const Exam = new EntitySchema({
   name: 'Exam',
@@ -12,7 +13,7 @@ const Exam = new EntitySchema({
     name: { type: 'varchar', length: 200 },
     examCategory: { type: 'varchar', length: 20, default: 'EXTERNAL' },
     type: { type: 'varchar', length: 30, default: ExamType.REGULAR },
-    allowedTypes: { type: 'simple-json', nullable: true },
+    allowedTypes: { type: 'text', nullable: true, transformer: nullableJsonTransformer },
     regulationId: { type: 'int' },
     college: { type: 'varchar', length: 150, nullable: true },
     course: { type: 'varchar', length: 100 },
@@ -30,17 +31,17 @@ const Exam = new EntitySchema({
     /** Default duplicate hall-ticket fee, used if the exam-specific field is left blank. */
     duplicateHallTicketFee: { type: 'decimal', precision: 10, scale: 2, nullable: true },
     /** Branch/section-wise package fees: [{ branch, section|null, amount }] */
-    packageFees: { type: 'simple-json', nullable: true },
+    packageFees: { type: 'text', nullable: true, transformer: nullableJsonTransformer },
     /**
      * Default supply fee by subject count: [feeFor1, feeFor2, ...].
      * Index 0 = 1 subject selected.
      */
-    supplyFeeByCount: { type: 'simple-json', nullable: true },
+    supplyFeeByCount: { type: 'text', nullable: true, transformer: nullableJsonTransformer },
     /**
      * Per-branch supply fee overrides:
      * [{ branch, feesByCount: number[] }]
      */
-    supplyFeesByBranch: { type: 'simple-json', nullable: true },
+    supplyFeesByBranch: { type: 'text', nullable: true, transformer: nullableJsonTransformer },
     instructions: { type: 'text', nullable: true },
     rejectionRemarks: { type: 'text', nullable: true },
     approvedBy: { type: 'varchar', length: 100, nullable: true },

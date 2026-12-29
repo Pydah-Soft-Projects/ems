@@ -3,6 +3,7 @@
 const { EntitySchema } = require('typeorm');
 const { ExamType, FeeStatus } = require('./exam.enums');
 const { dateTransformer } = require('../../common/date-transformer');
+const { jsonArrayTransformer } = require('../../common/json-transformer');
 
 const ExamFeeRecord = new EntitySchema({
   name: 'ExamFeeRecord',
@@ -16,8 +17,8 @@ const ExamFeeRecord = new EntitySchema({
     examType: { type: 'varchar', length: 30, default: ExamType.REGULAR },
     studentRollNumber: { type: 'varchar', length: 50 },
     studentName: { type: 'varchar', length: 150 },
-    selectedSubjectIds: { type: 'simple-json' },
-    feeBreakdown: { type: 'simple-json' },
+    selectedSubjectIds: { type: 'text', transformer: jsonArrayTransformer },
+    feeBreakdown: { type: 'text', transformer: jsonArrayTransformer },
     baseFee: { type: 'decimal', precision: 10, scale: 2, default: 0 },
     lateFee: { type: 'decimal', precision: 10, scale: 2, default: 0 },
     totalAmount: { type: 'decimal', precision: 10, scale: 2 },
@@ -65,8 +66,8 @@ const ExamApplication = new EntitySchema({
      * resolve branch/section-specific papers on the hall ticket. */
     studentBranch: { type: 'varchar', length: 100, nullable: true },
     studentSection: { type: 'varchar', length: 64, nullable: true },
-    selectedSubjectIds: { type: 'simple-json' },
-    feeBreakdown: { type: 'simple-json' },
+    selectedSubjectIds: { type: 'text', transformer: jsonArrayTransformer },
+    feeBreakdown: { type: 'text', transformer: jsonArrayTransformer },
     declarationAccepted: { type: 'boolean', default: false },
     consentAccepted: { type: 'boolean', default: false },
     feeRecordId: { type: 'int' },
