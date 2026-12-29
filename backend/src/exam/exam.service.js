@@ -4808,6 +4808,9 @@ class ExamService {
         if (!dto.paymentMethod) {
             throw AppError.badRequest('Payment method is required');
         }
+        if (dto.paymentMethod === PaymentMethod.UPI && !dto.transactionNumber?.trim()) {
+            throw AppError.badRequest('Transaction / UTR is required for UPI Manual payment');
+        }
         let feeRecord = null;
         if (dto.feeRecordId) {
             feeRecord = await this.feeRecordRepo.findOne({

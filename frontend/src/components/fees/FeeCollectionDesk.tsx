@@ -628,6 +628,12 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
       return;
     }
 
+    if (paymentMethod === 'upi' && !transactionNumber.trim()) {
+      setSaving(false);
+      setPayError('Transaction / UTR is required for UPI Manual payment.');
+      return;
+    }
+
     try {
       let lastPaymentId: number | null = null;
       for (const record of pendingToPay) {
@@ -1577,11 +1583,20 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
-                    Transaction / UTR
+                    Transaction / UTR{' '}
+                    {paymentMethod === 'upi' ? (
+                      <span className="text-rose-500">*</span>
+                    ) : null}
                   </label>
                   <input
                     value={transactionNumber}
                     onChange={(e) => setTransactionNumber(e.target.value)}
+                    required={paymentMethod === 'upi'}
+                    placeholder={
+                      paymentMethod === 'upi'
+                        ? 'Enter UTR / transaction reference'
+                        : undefined
+                    }
                     className="w-full rounded-lg border border-[var(--border)] px-3 py-2 text-sm"
                   />
                 </div>
