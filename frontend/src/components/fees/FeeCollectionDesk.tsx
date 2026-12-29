@@ -509,7 +509,9 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
               studentName: displayName,
             });
           } catch (err) {
-            console.warn('Failed to apply optional fee head:', err);
+            setSaving(false);
+            setPayError(err instanceof Error ? err.message : 'Failed to apply optional fee head.');
+            return;
           }
         }
       }

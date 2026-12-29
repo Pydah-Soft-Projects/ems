@@ -502,20 +502,60 @@ class FeeHeadsService {
   async applyFeeHeadToRecord(feeRecordId, headId, regulationCode, customAmount, studentRollNumber, studentName) {
     let record = null;
     if (feeRecordId && !isNaN(Number(feeRecordId))) {
-      record = await this.examFeeRecordRepo.findOne({
-        where: { id: Number(feeRecordId) },
-      });
+      try {
+        record = await this.examFeeRecordRepo.findOne({
+          where: { id: Number(feeRecordId) },
+        });
+      } catch (err) {
+        if (err instanceof SyntaxError) {
+          await this.examFeeRecordRepo.query(
+            `UPDATE exam_fee_records SET selectedSubjectIds = '[]' WHERE id = ? AND (selectedSubjectIds = '' OR selectedSubjectIds IS NULL)`,
+            [Number(feeRecordId)],
+          );
+          await this.examFeeRecordRepo.query(
+            `UPDATE exam_fee_records SET feeBreakdown = '[]' WHERE id = ? AND (feeBreakdown = '' OR feeBreakdown IS NULL)`,
+            [Number(feeRecordId)],
+          );
+          record = await this.examFeeRecordRepo.findOne({
+            where: { id: Number(feeRecordId) },
+          });
+        } else {
+          throw err;
+        }
+      }
     }
 
     if (!record && studentRollNumber) {
       const roll = String(studentRollNumber).trim();
-      record = await this.examFeeRecordRepo.findOne({
-        where: {
-          studentRollNumber: roll,
-          status: 'pending',
-        },
-        order: { createdAt: 'DESC' },
-      });
+      try {
+        record = await this.examFeeRecordRepo.findOne({
+          where: {
+            studentRollNumber: roll,
+            status: 'pending',
+          },
+          order: { createdAt: 'DESC' },
+        });
+      } catch (err) {
+        if (err instanceof SyntaxError) {
+          await this.examFeeRecordRepo.query(
+            `UPDATE exam_fee_records SET selectedSubjectIds = '[]' WHERE studentRollNumber = ? AND (selectedSubjectIds = '' OR selectedSubjectIds IS NULL)`,
+            [roll],
+          );
+          await this.examFeeRecordRepo.query(
+            `UPDATE exam_fee_records SET feeBreakdown = '[]' WHERE studentRollNumber = ? AND (feeBreakdown = '' OR feeBreakdown IS NULL)`,
+            [roll],
+          );
+          record = await this.examFeeRecordRepo.findOne({
+            where: {
+              studentRollNumber: roll,
+              status: 'pending',
+            },
+            order: { createdAt: 'DESC' },
+          });
+        } else {
+          throw err;
+        }
+      }
 
       if (!record) {
         const newRecord = this.examFeeRecordRepo.create({
@@ -526,6 +566,7 @@ class FeeHeadsService {
           lateFee: 0,
           totalAmount: 0,
           status: 'pending',
+          selectedSubjectIds: [],
           feeBreakdown: [],
         });
         record = await this.examFeeRecordRepo.save(newRecord);
