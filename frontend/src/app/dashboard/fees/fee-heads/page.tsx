@@ -94,6 +94,7 @@ export default function FeeHeadsPage() {
   const [masterName, setMasterName] = useState('');
   const [masterCode, setMasterCode] = useState('');
   const [masterDescription, setMasterDescription] = useState('');
+  const [masterCourses, setMasterCourses] = useState<string[]>([]);
   const [isMandatory, setIsMandatory] = useState(false);
   const [isActive, setIsActive] = useState(true);
 
@@ -149,6 +150,7 @@ export default function FeeHeadsPage() {
       setMasterName(headToEdit.name);
       setMasterCode(headToEdit.code);
       setMasterDescription(headToEdit.description || '');
+      setMasterCourses(Array.isArray(headToEdit.applicableCourses) ? headToEdit.applicableCourses : []);
       setIsMandatory(headToEdit.isMandatory);
       setIsActive(headToEdit.isActive);
     } else {
@@ -156,6 +158,7 @@ export default function FeeHeadsPage() {
       setMasterName('');
       setMasterCode('');
       setMasterDescription('');
+      setMasterCourses([]);
       setIsMandatory(false);
       setIsActive(true);
     }
@@ -247,6 +250,7 @@ export default function FeeHeadsPage() {
           name: masterName.trim(),
           code: masterCode.trim().toUpperCase(),
           description: masterDescription.trim() || undefined,
+          applicableCourses: masterCourses.length > 0 ? masterCourses : null,
           isMandatory,
           isActive,
         });
@@ -259,6 +263,7 @@ export default function FeeHeadsPage() {
           type: 'GLOBAL',
           defaultAmount: 0,
           regulationAmounts: [],
+          applicableCourses: masterCourses.length > 0 ? masterCourses : null,
           isMandatory,
           isActive,
         });
@@ -269,6 +274,7 @@ export default function FeeHeadsPage() {
       setMasterName('');
       setMasterCode('');
       setMasterDescription('');
+      setMasterCourses([]);
       setIsMandatory(false);
       setIsActive(true);
 
@@ -781,6 +787,66 @@ export default function FeeHeadsPage() {
                     className={inputClass}
                   />
                 </label>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-700">
+                      Applicable Courses <span className="font-normal text-slate-500">(leave all unchecked for All Courses)</span>
+                    </span>
+                    {masterCourses.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setMasterCourses([])}
+                        className="text-[11px] font-medium text-slate-500 hover:text-slate-800"
+                      >
+                        Clear ({masterCourses.length})
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap gap-2 rounded-lg border border-[var(--border)] bg-white p-2.5">
+                    {Array.from(
+                      new Set([
+                        'B.Tech',
+                        'M.Tech',
+                        'MBA',
+                        'MCA',
+                        'Diploma',
+                        'B.Pharm',
+                        'M.Pharm',
+                        'Pharm D',
+                        ...regulations.flatMap((r) => (r.scopes || []).map((s) => s.courseName).filter(Boolean)),
+                      ]),
+                    ).map((course) => {
+                      const checked = masterCourses.some(
+                        (c) => c.toLowerCase() === course.toLowerCase(),
+                      );
+                      return (
+                        <label
+                          key={course}
+                          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer transition ${
+                            checked
+                              ? 'border-slate-800 bg-slate-900 text-white'
+                              : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            className="sr-only"
+                            checked={checked}
+                            onChange={() => {
+                              setMasterCourses((prev) =>
+                                checked
+                                  ? prev.filter((c) => c.toLowerCase() !== course.toLowerCase())
+                                  : [...prev, course],
+                              );
+                            }}
+                          />
+                          {course}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 <div className="flex flex-wrap items-center gap-6 pt-1">
                   <label className="flex items-center gap-2 cursor-pointer">

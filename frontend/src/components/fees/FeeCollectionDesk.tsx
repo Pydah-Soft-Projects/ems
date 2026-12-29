@@ -85,7 +85,7 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
   const [loadingEligible, setLoadingEligible] = useState(false);
   const [eligibleError, setEligibleError] = useState('');
   const [applyExam, setApplyExam] = useState<StudentExamListItem | null>(null);
-  const [feeTab, setFeeTab] = useState<'examinations' | 'revaluations'>('examinations');
+  const [feeTab, setFeeTab] = useState<'examinations' | 'revaluations' | 'other_fees'>('examinations');
   const [revaluationDetails, setRevaluationDetails] = useState<RevaluationStudentDetail[]>([]);
   const [loadingRevaluations, setLoadingRevaluations] = useState(false);
   const [revaluationSelection, setRevaluationSelection] = useState<Record<number, number[]>>({});
@@ -97,6 +97,7 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
   // Fee Head Application State
   const [feeHeadsList, setFeeHeadsList] = useState<FeeHead[]>([]);
   const [optionalFeeHeads, setOptionalFeeHeads] = useState<OptionalResolvedFeeHead[]>([]);
+  const [loadingOptionalHeads, setLoadingOptionalHeads] = useState(false);
   const [selectedOptionalHeadIds, setSelectedOptionalHeadIds] = useState<Set<string>>(new Set());
   const [targetFeeRecord, setTargetFeeRecord] = useState<ExamFeeRecord | null>(null);
   const [selectedHeadId, setSelectedHeadId] = useState('');
@@ -318,7 +319,11 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
       );
       setRecords(lookup.records);
       setStudentName(lookup.studentName ?? '');
-      const pending = lookup.records.filter((r) => r.status === 'pending');
+      const isStandaloneOtherFee = (r: ExamFeeRecord) =>
+        r.examId == null && r.feeType !== 'REVALUATION';
+      const pending = lookup.records.filter(
+        (r) => r.status === 'pending' && !isStandaloneOtherFee(r),
+      );
       const feeRecordIdRaw = searchParams.get('feeRecordId');
       const feeRecordId = feeRecordIdRaw ? Number(feeRecordIdRaw) : null;
       const preselected =
@@ -351,6 +356,8 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
       setLoading(false);
 
       const regCode = exact?.batch || lookup.records[0]?.exam?.batch || rollNumber;
+      const studentCourse = exact?.course || lookup.records[0]?.exam?.course || undefined;
+      setLoadingOptionalHeads(heads.length > 0);
       void Promise.all([
         exact ? loadEligibleExams(exact.id) : Promise.resolve(setEligibleExams([])),
         exact ? loadRevaluations(rollNumber, exact) : Promise.resolve(setRevaluationDetails([])),
@@ -358,7 +365,7 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
           ? Promise.all(
               heads.map(async (head) => {
                 try {
-                  const res = await api.resolveFeeHead(head.id, regCode);
+                  const res = await api.resolveFeeHead(head.id, regCode, studentCourse);
                   return { head, resolved: res };
                 } catch {
                   return {
@@ -369,12 +376,29 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
                       name: head.name,
                       type: head.type,
                       appliedRegulation: null,
+                      isApplicable: true,
                       amount: head.defaultAmount || 0,
                     },
                   };
                 }
               }),
-            ).then(setOptionalFeeHeads)
+            )
+              .then((items) =>
+                setOptionalFeeHeads(
+                  items.filter(({ head, resolved }) => {
+                    const alreadyPaid = lookup.records.some(
+                      (r) =>
+                        r.status === 'paid' &&
+                        r.feeBreakdown?.some(
+                          (b) => b.feeHeadCode === head.code || b.subjectCode === head.code,
+                        ),
+                    );
+                    if (alreadyPaid) return true;
+                    return resolved.isApplicable !== false && resolved.amount > 0;
+                  }),
+                ),
+              )
+              .finally(() => setLoadingOptionalHeads(false))
           : Promise.resolve(setOptionalFeeHeads([])),
       ]);
     } catch (err) {
@@ -398,17 +422,22 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rollNumber]);
 
+  const dueRecords = useMemo(
+    () => records.filter((r) => !(r.examId == null && r.feeType !== 'REVALUATION')),
+    [records],
+  );
+
   const years = useMemo(() => {
     const set = new Set<number>();
-    for (const r of records) {
+    for (const r of dueRecords) {
       if (r.exam?.yearOfStudy) set.add(r.exam.yearOfStudy);
     }
     return Array.from(set).sort((a, b) => a - b);
-  }, [records]);
+  }, [dueRecords]);
 
   const yearSummaries = useMemo(() => {
     return years.map((y) => {
-      const rows = records.filter((r) => r.exam?.yearOfStudy === y);
+      const rows = dueRecords.filter((r) => r.exam?.yearOfStudy === y);
       const balance = rows
         .filter((r) => r.status === 'pending')
         .reduce((s, r) => s + Number(r.totalAmount), 0);
@@ -424,24 +453,24 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
         status: balance > 0 ? 'DUE' : 'PAID',
       };
     });
-  }, [records, years]);
+  }, [dueRecords, years]);
 
   const filteredRecords = useMemo(() => {
-    return records.filter((r) => {
+    return dueRecords.filter((r) => {
       if (yearFilter !== 'all' && r.exam?.yearOfStudy !== yearFilter) {
         return false;
       }
       if (statusFilter === 'active' && r.status !== 'pending') return false;
       return true;
     });
-  }, [records, yearFilter, statusFilter]);
+  }, [dueRecords, yearFilter, statusFilter]);
 
   const totalDue = useMemo(
     () =>
-      records
+      dueRecords
         .filter((r) => r.status === 'pending')
         .reduce((s, r) => s + Number(r.totalAmount), 0),
-    [records],
+    [dueRecords],
   );
 
   const selectedPending = useMemo(
@@ -911,6 +940,7 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
                 <div className="flex gap-2">
                   <button type="button" onClick={() => setFeeTab('examinations')} className={`rounded-t-lg px-4 py-2 text-sm font-semibold ${feeTab === 'examinations' ? 'bg-[var(--primary)] text-white' : 'bg-slate-100 text-slate-600'}`}>Examinations</button>
                   <button type="button" onClick={() => setFeeTab('revaluations')} className={`rounded-t-lg px-4 py-2 text-sm font-semibold ${feeTab === 'revaluations' ? 'bg-[var(--primary)] text-white' : 'bg-slate-100 text-slate-600'}`}>Revaluations</button>
+                  <button type="button" onClick={() => setFeeTab('other_fees')} className={`rounded-t-lg px-4 py-2 text-sm font-semibold ${feeTab === 'other_fees' ? 'bg-[var(--primary)] text-white' : 'bg-slate-100 text-slate-600'}`}>Other Fees</button>
                 </div>
               </div>
               {feeTab === 'examinations' ? <>
@@ -1009,7 +1039,7 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
                   </table>
                 </div>
               )}
-              </> : <div className="p-5">
+              </> : feeTab === 'revaluations' ? <div className="p-5">
                 <h3 className="font-semibold text-slate-900">Eligible revaluations</h3>
                 {loadingRevaluations ? (
                   <p className="py-5 text-sm text-[var(--muted)]">
@@ -1063,7 +1093,106 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
                     })}
                   </div>
                 )}
-              </div>}
+              </div> : (
+                <div className="p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-semibold text-slate-900">Other fees</h3>
+                      <p className="text-xs text-[var(--muted)]">
+                        Optional fee heads configured for this student. Select unpaid items to include in payment.
+                      </p>
+                    </div>
+                  </div>
+                  {loadingOptionalHeads ? (
+                    <p className="py-5 text-sm text-[var(--muted)]">
+                      Loading other fees…
+                    </p>
+                  ) : optionalFeeHeads.length === 0 ? (
+                    <p className="py-5 text-sm text-[var(--muted)]">
+                      No optional fee heads available for this student.
+                    </p>
+                  ) : (
+                    <div className="mt-4 space-y-3">
+                      {optionalFeeHeads.map(({ head, resolved }) => {
+                        const isPaid = records.some(
+                          (r) =>
+                            r.status === 'paid' &&
+                            r.feeBreakdown?.some(
+                              (b) => b.feeHeadCode === head.code || b.subjectCode === head.code,
+                            ),
+                        );
+                        const isChecked = !isPaid && selectedOptionalHeadIds.has(String(head.id));
+                        return (
+                          <div
+                            key={head.id}
+                            className={`flex items-center justify-between gap-3 rounded-xl border p-4 transition ${
+                              isPaid
+                                ? 'border-emerald-200 bg-emerald-50/40'
+                                : isChecked
+                                  ? 'border-slate-800 bg-slate-50/60 ring-1 ring-slate-400/20'
+                                  : 'border-[var(--border)] bg-white hover:border-slate-300'
+                            }`}
+                          >
+                            <label className={`flex items-start gap-3 flex-1 min-w-0 ${isPaid ? 'cursor-default' : 'cursor-pointer'}`}>
+                              <input
+                                type="checkbox"
+                                disabled={isPaid}
+                                checked={isChecked}
+                                onChange={() => {
+                                  if (isPaid) return;
+                                  setSelectedOptionalHeadIds((prev) => {
+                                    const next = new Set(prev);
+                                    const idStr = String(head.id);
+                                    if (next.has(idStr)) next.delete(idStr);
+                                    else next.add(idStr);
+                                    return next;
+                                  });
+                                }}
+                                className="mt-1 rounded border-slate-300 text-slate-900 focus:ring-slate-400 disabled:opacity-50"
+                              />
+                              <div className="min-w-0">
+                                <p className="font-semibold text-slate-900">{head.name}</p>
+                                <p className="text-xs text-[var(--muted)]">
+                                  {head.code} ·{' '}
+                                  {head.type === 'GLOBAL'
+                                    ? 'Global Flat Rate'
+                                    : `Reg ${resolved.appliedRegulation || 'Default'} Price`}
+                                  {resolved.isTimePeriodExpired ? ' · Post-Deadline Rate' : ''}
+                                </p>
+                              </div>
+                            </label>
+                            <div className="flex items-center gap-3 shrink-0">
+                              <span className="font-bold tabular-nums text-slate-900">
+                                {money(resolved.amount)}
+                              </span>
+                              {isPaid ? (
+                                <Badge variant="success">Paid</Badge>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant={isChecked ? 'secondary' : 'primary'}
+                                  onClick={() => {
+                                    setSelectedOptionalHeadIds((prev) => {
+                                      const next = new Set(prev);
+                                      const idStr = String(head.id);
+                                      if (next.has(idStr)) next.delete(idStr);
+                                      else next.add(idStr);
+                                      return next;
+                                    });
+                                  }}
+                                >
+                                  {isChecked ? 'Selected' : 'Collect Fee'}
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -1153,7 +1282,7 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
                           </td>
                           <td className="px-4 py-3">
                             <p className="font-medium text-slate-900">
-                              {duplicate ? 'Duplicate hall ticket fee' : r.exam?.name ?? `Exam #${r.examId}`}
+                              {duplicate ? 'Duplicate hall ticket fee' : r.exam?.name ?? feeName}
                             </p>
                             <p className="text-xs text-[var(--muted)]">
                               {duplicate
@@ -1312,7 +1441,7 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
             <div className="rounded-xl border border-[var(--border)] bg-slate-50 p-3 text-sm">
               {selectedPending.length === 0 && selectedOptionalHeadIds.size === 0 ? (
                 <p className="text-[var(--muted)]">
-                  Select fee rows on the left or optional fee heads below
+                  Select fee rows or other fees on the left
                 </p>
               ) : (
                 <ul className="space-y-2">
@@ -1349,66 +1478,6 @@ export function FeeCollectionDesk({ rollNumber }: FeeCollectionDeskProps) {
                 </ul>
               )}
             </div>
-
-            {/* Optional Fee Heads (Select to Apply & Pay) */}
-            {optionalFeeHeads.length > 0 ? (
-              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-1.5">
-                  <span className="text-xs font-bold text-slate-800 uppercase tracking-wide">
-                    Optional Fee Heads (Apply & Pay)
-                  </span>
-                  <span className="text-[10px] text-slate-500 font-medium">
-                    Select to include in payment
-                  </span>
-                </div>
-                <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
-                  {optionalFeeHeads.map(({ head, resolved }) => {
-                    const isChecked = selectedOptionalHeadIds.has(String(head.id));
-                    return (
-                      <label
-                        key={head.id}
-                        className={`flex items-start gap-2.5 p-2 rounded-lg border transition cursor-pointer text-xs ${
-                          isChecked
-                            ? 'border-slate-800 bg-white ring-1 ring-slate-400/20'
-                            : 'border-slate-200 bg-white hover:border-slate-300'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => {
-                            setSelectedOptionalHeadIds((prev) => {
-                              const next = new Set(prev);
-                              const idStr = String(head.id);
-                              if (next.has(idStr)) next.delete(idStr);
-                              else next.add(idStr);
-                              return next;
-                            });
-                          }}
-                          className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-slate-400"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="font-semibold text-slate-900 truncate">
-                              {head.name}
-                            </span>
-                            <span className="font-bold tabular-nums text-slate-900 shrink-0">
-                              {money(resolved.amount)}
-                            </span>
-                          </div>
-                          <p className="text-[10px] text-slate-500 line-clamp-1">
-                            {head.type === 'GLOBAL'
-                              ? `Global Flat Rate`
-                              : `Reg ${resolved.appliedRegulation || 'Default'} Price`}
-                            {resolved.isTimePeriodExpired ? ' · Post-Deadline Rate' : ''}
-                          </p>
-                        </div>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : null}
 
             <div className="flex items-center justify-between border-t border-[var(--border)] pt-3">
               <span className="text-sm font-medium text-slate-600">

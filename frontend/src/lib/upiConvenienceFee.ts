@@ -13,7 +13,12 @@ export function isDuplicateHallTicketFeeRecord(
 export function feeRecordDisplayName(
   feeRecord?:
     | {
-        feeBreakdown?: Array<{ subjectCode?: string | null }> | null;
+        feeLabel?: string | null;
+        feeBreakdown?: Array<{
+          subjectCode?: string | null;
+          subjectName?: string | null;
+          feeHeadName?: string | null;
+        }> | null;
         exam?: { name?: string | null } | null;
       }
     | null,
@@ -21,7 +26,19 @@ export function feeRecordDisplayName(
   if (isDuplicateHallTicketFeeRecord(feeRecord?.feeBreakdown)) {
     return 'Duplicate hall ticket fee';
   }
-  return feeRecord?.exam?.name ?? 'Exam fee';
+  if (feeRecord?.exam?.name) {
+    return feeRecord.exam.name;
+  }
+  if (feeRecord?.feeLabel) {
+    return feeRecord.feeLabel;
+  }
+  const headNames = (feeRecord?.feeBreakdown ?? [])
+    .map((item) => item?.feeHeadName || item?.subjectName)
+    .filter(Boolean);
+  if (headNames.length > 0) {
+    return headNames.join(' + ');
+  }
+  return 'Exam fee';
 }
 
 export function calcUpiConvenienceFee(

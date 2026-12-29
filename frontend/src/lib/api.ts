@@ -1129,10 +1129,10 @@ export const api = {
     });
   },
 
-  resolveFeeHead(headId: string | number, regulationCode?: string) {
+  resolveFeeHead(headId: string | number, regulationCode?: string, course?: string) {
     return request<FeeHeadResolution>('/fees/fee-heads/resolve', {
       method: 'POST',
-      body: JSON.stringify({ headId, regulationCode }),
+      body: JSON.stringify({ headId, regulationCode, course }),
     });
   },
 

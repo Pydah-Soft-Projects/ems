@@ -24,6 +24,7 @@ export type FeeHead = {
   type: FeeHeadType;
   defaultAmount: number;
   regulationAmounts: RegulationAmountInput[];
+  applicableCourses?: string[] | null;
   isMandatory: boolean;
   isActive: boolean;
   createdAt?: string;
@@ -37,6 +38,7 @@ export type CreateFeeHeadInput = {
   type: FeeHeadType;
   defaultAmount: number;
   regulationAmounts?: RegulationAmountInput[];
+  applicableCourses?: string[] | null;
   isMandatory?: boolean;
   isActive?: boolean;
 };
@@ -50,6 +52,7 @@ export type FeeHeadResolution = {
   type: FeeHeadType;
   appliedRegulation: string | null;
   isCustomForRegulation?: boolean;
+  isApplicable?: boolean;
   isTimePeriodExpired?: boolean;
   effectiveUntil?: string | null;
   amountAfterEnd?: number | null;

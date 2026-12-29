@@ -443,8 +443,24 @@ class FeeManagementService {
       return { skipped: true, reason: 'fee_management_not_connected' };
     }
 
-    const { Transaction } = this.getModels();
-    const feeHead = await this.ensureExamFeeHead();
+    const { Transaction, FeeHead } = this.getModels();
+    const breakdownList = Array.isArray(payload.feeBreakdown) ? payload.feeBreakdown : [];
+    const targetHeadCode = breakdownList[0]?.feeHeadCode || breakdownList[0]?.subjectCode;
+    const targetHeadName = breakdownList[0]?.feeHeadName || breakdownList[0]?.subjectName || payload.feeLabel;
+    const isOtherFee = payload.feeType === 'OTHER' || (!payload.exam && Boolean(targetHeadCode));
+
+    let feeHead = null;
+    if (isOtherFee) {
+      if (targetHeadCode) {
+        feeHead = await FeeHead.findOne({ code: String(targetHeadCode).trim().toUpperCase() });
+      }
+      if (!feeHead && targetHeadName) {
+        feeHead = await FeeHead.findOne({ name: String(targetHeadName).trim() });
+      }
+    }
+    if (!feeHead) {
+      feeHead = await this.ensureExamFeeHead();
+    }
 
     const total = Number(payload.amount);
     const lateFeeAmount = Math.max(
@@ -464,7 +480,7 @@ class FeeManagementService {
     }
     let mainTxn =
       existingRows.find(
-        (t) => !t.emsLineType || t.emsLineType === 'exam_fee',
+        (t) => !t.emsLineType || t.emsLineType === 'exam_fee' || t.emsLineType === 'other_fee',
       ) || null;
     let lateTxn =
       existingRows.find((t) => t.emsLineType === 'late_fee') || null;
@@ -526,14 +542,9 @@ class FeeManagementService {
 
     const alreadyPosted = Boolean(mainTxn);
     if (!mainTxn) {
-      mainTxn = await Transaction.create(
-        this.buildTransactionDoc(payload, {
-          feeHead: feeHead._id,
-          amount: baseAmount,
-          gatewayPaymentId: payload.gatewayPaymentId || undefined,
-          receiptNumber,
-          paymentConfigId: paymentConfig?._id,
-          remarks: this.formatExamReceiptRemarks(
+      const otherRemarks = isOtherFee
+        ? [payload.feeLabel || targetHeadName || feeHead.name, payload.remarks].filter(Boolean).join(' — ')
+        : this.formatExamReceiptRemarks(
             'Exam fee',
             payload.exam,
             payload.remarks,
@@ -541,8 +552,16 @@ class FeeManagementService {
               examType: payload.examType,
               subjectNames: payload.subjectNames,
             },
-          ),
-          emsLineType: 'exam_fee',
+          );
+      mainTxn = await Transaction.create(
+        this.buildTransactionDoc(payload, {
+          feeHead: feeHead._id,
+          amount: baseAmount,
+          gatewayPaymentId: payload.gatewayPaymentId || undefined,
+          receiptNumber,
+          paymentConfigId: paymentConfig?._id,
+          remarks: otherRemarks,
+          emsLineType: isOtherFee ? 'other_fee' : 'exam_fee',
         }),
       );
     }

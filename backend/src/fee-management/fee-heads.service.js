@@ -11,6 +11,25 @@ class FeeHeadsService {
     this.regulationRepo = regulationRepo;
   }
 
+  normalizeCourseName(course) {
+    return String(course || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  }
+
+  normalizeApplicableCourses(courses) {
+    if (!Array.isArray(courses)) return null;
+    const seen = new Set();
+    const cleaned = [];
+    for (const c of courses) {
+      const trimmed = String(c || '').trim();
+      if (!trimmed) continue;
+      const key = this.normalizeCourseName(trimmed);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      cleaned.push(trimmed);
+    }
+    return cleaned.length > 0 ? cleaned : null;
+  }
+
   async syncToMongo(headData) {
     try {
       if (this.feeManagement && this.feeManagement.isEnabled()) {
@@ -63,6 +82,7 @@ class FeeHeadsService {
       ...h,
       defaultAmount: Number(h.defaultAmount || 0),
       regulationAmounts: Array.isArray(h.regulationAmounts) ? h.regulationAmounts : [],
+      applicableCourses: Array.isArray(h.applicableCourses) ? h.applicableCourses : [],
     }));
   }
 
@@ -77,6 +97,7 @@ class FeeHeadsService {
       ...head,
       defaultAmount: Number(head.defaultAmount || 0),
       regulationAmounts: Array.isArray(head.regulationAmounts) ? head.regulationAmounts : [],
+      applicableCourses: Array.isArray(head.applicableCourses) ? head.applicableCourses : [],
     };
   }
 
@@ -124,6 +145,8 @@ class FeeHeadsService {
       }).filter((r) => r.regulationCode);
     }
 
+    const applicableCourses = this.normalizeApplicableCourses(dto.applicableCourses);
+
     const head = this.feeHeadRepo.create({
       name,
       code,
@@ -131,6 +154,7 @@ class FeeHeadsService {
       type,
       defaultAmount,
       regulationAmounts,
+      applicableCourses,
       isMandatory: Boolean(dto.isMandatory),
       isActive: dto.isActive !== false,
     });
@@ -144,6 +168,7 @@ class FeeHeadsService {
       type: saved.type,
       defaultAmount: saved.defaultAmount,
       regulationAmounts: saved.regulationAmounts,
+      applicableCourses: saved.applicableCourses,
       isMandatory: saved.isMandatory,
       isActive: saved.isActive,
     });
@@ -219,6 +244,10 @@ class FeeHeadsService {
       head.isMandatory = Boolean(dto.isMandatory);
     }
 
+    if (dto.applicableCourses !== undefined) {
+      head.applicableCourses = this.normalizeApplicableCourses(dto.applicableCourses);
+    }
+
     if (dto.isActive !== undefined) {
       head.isActive = Boolean(dto.isActive);
     }
@@ -232,6 +261,7 @@ class FeeHeadsService {
       type: updated.type,
       defaultAmount: updated.defaultAmount,
       regulationAmounts: updated.regulationAmounts,
+      applicableCourses: updated.applicableCourses,
       isMandatory: updated.isMandatory,
       isActive: updated.isActive,
     });
@@ -341,13 +371,14 @@ class FeeHeadsService {
    * Helper method to find the matching regulation entry in a Fee Head's regulationAmounts array.
    * Matches by exact regulationCode, regulationId, DB batch scope, admission year digits from PIN/batch, or substring.
    */
-  async findMatchingRegulationEntry(head, regulationInput) {
+  async findMatchingRegulationEntry(head, regulationInput, courseInput) {
     if (!head.regulationAmounts || head.regulationAmounts.length === 0) {
       return null;
     }
 
     const inputRaw = String(regulationInput || '').trim();
     const inputUpper = inputRaw.toUpperCase();
+    const courseNorm = this.normalizeCourseName(courseInput);
 
     if (!inputUpper) {
       return head.regulationAmounts[0] || null;
@@ -364,15 +395,20 @@ class FeeHeadsService {
     // 2. Database lookup in regulation_scopes if input is a batch or roll number
     if (this.regulationScopeRepo) {
       try {
-        const scope = await this.regulationScopeRepo
+        const scopes = await this.regulationScopeRepo
           .createQueryBuilder('scope')
           .leftJoinAndSelect('scope.regulation', 'regulation')
           .where('LOWER(scope.batch) = LOWER(:b)', { b: inputRaw })
-          .getOne();
+          .getMany();
 
-        if (scope && scope.regulation) {
-          const regCodeFromDb = String(scope.regulation.code).trim().toUpperCase();
-          const regIdFromDb = String(scope.regulation.id);
+        const preferredScope =
+          (courseNorm
+            ? scopes.find((s) => this.normalizeCourseName(s.courseName) === courseNorm && s.regulation)
+            : null) || scopes.find((s) => s.regulation);
+
+        if (preferredScope && preferredScope.regulation) {
+          const regCodeFromDb = String(preferredScope.regulation.code).trim().toUpperCase();
+          const regIdFromDb = String(preferredScope.regulation.id);
 
           match = head.regulationAmounts.find(
             (r) =>
@@ -426,24 +462,33 @@ class FeeHeadsService {
    * If type === 'REGULATION_SPECIFIC', matches regulationCode in regulationAmounts.
    * Evaluates multi-slabs or effectiveUntil time period.
    */
-  async resolveAmount(headId, regulationCode, asOfDate) {
+  async resolveAmount(headId, regulationCode, asOfDate, courseName) {
     const head = await this.findOne(headId);
     if (!head.isActive) {
       throw AppError.badRequest(`Fee Head '${head.name}' is currently inactive`);
     }
 
+    const applicableList = Array.isArray(head.applicableCourses) ? head.applicableCourses : [];
+    const courseNorm = this.normalizeCourseName(courseName);
+    const courseAllowed =
+      applicableList.length === 0 ||
+      !courseNorm ||
+      applicableList.some((c) => this.normalizeCourseName(c) === courseNorm);
+
     if (head.type === 'GLOBAL') {
+      const amount = Number(head.defaultAmount || 0);
       return {
         feeHeadId: head.id,
         code: head.code,
         name: head.name,
         type: 'GLOBAL',
         appliedRegulation: null,
-        amount: Number(head.defaultAmount || 0),
+        isApplicable: courseAllowed && amount > 0,
+        amount,
       };
     }
 
-    const match = await this.findMatchingRegulationEntry(head, regulationCode);
+    const match = await this.findMatchingRegulationEntry(head, regulationCode, courseName);
 
     let amount = match ? Number(match.amount) : Number(head.defaultAmount || 0);
     let isTimePeriodExpired = false;
@@ -489,6 +534,7 @@ class FeeHeadsService {
       type: 'REGULATION_SPECIFIC',
       appliedRegulation: match ? match.regulationCode : String(regulationCode || 'DEFAULT').toUpperCase(),
       isCustomForRegulation: Boolean(match),
+      isApplicable: courseAllowed && Boolean(match) && amount > 0,
       isTimePeriodExpired,
       effectiveUntil: match?.effectiveUntil || null,
       amountAfterEnd: match?.amountAfterEnd != null ? Number(match.amountAfterEnd) : null,
@@ -527,10 +573,13 @@ class FeeHeadsService {
 
     if (!record && studentRollNumber) {
       const roll = String(studentRollNumber).trim();
+      const { IsNull } = require('typeorm');
       try {
         record = await this.examFeeRecordRepo.findOne({
           where: {
             studentRollNumber: roll,
+            examId: IsNull(),
+            feeType: 'OTHER',
             status: 'pending',
           },
           order: { createdAt: 'DESC' },
@@ -548,6 +597,8 @@ class FeeHeadsService {
           record = await this.examFeeRecordRepo.findOne({
             where: {
               studentRollNumber: roll,
+              examId: IsNull(),
+              feeType: 'OTHER',
               status: 'pending',
             },
             order: { createdAt: 'DESC' },
@@ -562,6 +613,7 @@ class FeeHeadsService {
           studentRollNumber: roll,
           studentName: studentName ? String(studentName).trim() : roll,
           examId: null,
+          feeType: 'OTHER',
           baseFee: 0,
           lateFee: 0,
           totalAmount: 0,
@@ -621,6 +673,9 @@ class FeeHeadsService {
     record.feeBreakdown = breakdown;
     record.baseFee = newBaseFee;
     record.totalAmount = newTotalAmount;
+    if (!record.examId && !record.feeLabel) {
+      record.feeLabel = breakdown.map((b) => b.feeHeadName || b.subjectName).filter(Boolean).join(' + ') || headResolution.name;
+    }
 
     await this.examFeeRecordRepo.save(record);
     return record;

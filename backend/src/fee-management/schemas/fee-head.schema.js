@@ -30,6 +30,10 @@ const FeeHead = new EntitySchema({
       type: 'json',
       nullable: true,
     },
+    applicableCourses: {
+      type: 'json',
+      nullable: true,
+    },
     isMandatory: {
       type: 'boolean',
       default: false,

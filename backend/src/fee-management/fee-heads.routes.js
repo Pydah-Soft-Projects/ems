@@ -61,8 +61,8 @@ function createFeeHeadsRoutes(services) {
     '/resolve',
     requirePrivilege('fees:read', 'fees:collect'),
     asyncHandler(async (req, res) => {
-      const { headId, regulationCode } = req.body;
-      const result = await services.feeHeads.resolveAmount(headId, regulationCode);
+      const { headId, regulationCode, course } = req.body;
+      const result = await services.feeHeads.resolveAmount(headId, regulationCode, undefined, course);
       res.json(result);
     }),
   );
