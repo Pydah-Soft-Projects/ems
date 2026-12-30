@@ -340,6 +340,7 @@ class FeeManagementService {
       collectedBy: payload.collectorUsername || payload.collectedBy || undefined,
       collectedByName: payload.collectedBy || undefined,
       gatewayPaymentId: payload.gatewayPaymentId || undefined,
+      ppgPaymentId: payload.ppgPaymentId || undefined,
       status: 'active',
       emsPaymentId: payload.emsPaymentId,
       emsFeeRecordId: payload.emsFeeRecordId,
@@ -485,10 +486,14 @@ class FeeManagementService {
     let lateTxn =
       existingRows.find((t) => t.emsLineType === 'late_fee') || null;
 
-    if (!mainTxn && payload.gatewayPaymentId) {
-      mainTxn = await Transaction.findOne({
-        gatewayPaymentId: payload.gatewayPaymentId,
-      });
+    if (!mainTxn && (payload.gatewayPaymentId || payload.ppgPaymentId)) {
+      const orClauses = [];
+      if (payload.gatewayPaymentId) orClauses.push({ gatewayPaymentId: payload.gatewayPaymentId });
+      if (payload.ppgPaymentId) {
+        orClauses.push({ ppgPaymentId: payload.ppgPaymentId });
+        orClauses.push({ gatewayPaymentId: payload.ppgPaymentId });
+      }
+      mainTxn = await Transaction.findOne({ $or: orClauses });
     }
 
     const lateFeeNeeded = lateFeeAmount > 0 && !lateTxn;

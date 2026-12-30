@@ -4014,8 +4014,9 @@ class ExamService {
                 subjectNames,
                 collectedBy: payment.collectedBy,
                 collectorUsername: payment.collectorUsername,
-                referenceNo: payment.transactionReference || extras.referenceNo,
+                referenceNo: extras.referenceNo || payment.transactionReference,
                 gatewayPaymentId: extras.gatewayPaymentId || payment.transactionReference || undefined,
+                ppgPaymentId: extras.ppgPaymentId || gw.ppgPaymentId || undefined,
                 bankName: extras.bankName || gw.bankName || undefined,
                 remarks: payment.remarks,
             };
@@ -4510,10 +4511,15 @@ class ExamService {
             };
         }
 
+        // Resolve providerPaymentId (e.g. Easebuzz easepayid) like Student App does
+        const providerPaymentId = ppgObj?.providerPaymentId || dto.providerPaymentId || undefined;
+        const resolvedGatewayRef = providerPaymentId || ppgPaymentId || undefined;
+
         // Idempotency check 2: Check by transactionReference right before allocation
-        if (ppgPaymentId) {
+        const refCandidates = [ppgPaymentId, providerPaymentId].filter(Boolean);
+        for (const refCandidate of refCandidates) {
             const existingTxn = await this.paymentRepo.findOne({
-                where: { transactionReference: ppgPaymentId, status: PaymentStatus.SUCCESS },
+                where: { transactionReference: refCandidate, status: PaymentStatus.SUCCESS },
                 relations: ['feeRecord', 'feeRecord.exam'],
             });
             if (existingTxn) {
@@ -4549,7 +4555,7 @@ class ExamService {
             status: PaymentStatus.SUCCESS,
             paidAt: new Date(),
             receiptNumber,
-            transactionReference: ppgPaymentId || `ppg_${Date.now()}`,
+            transactionReference: resolvedGatewayRef || `ppg_${Date.now()}`,
             collectedBy: dto.actor?.fullName || dto.actor?.username || ppgObj?.notes?.collectorFullName || ppgObj?.notes?.collectorUsername || 'Online Portal',
             collectorUsername: dto.actor?.role === 'student' ? null : (dto.actor?.username || ppgObj?.notes?.collectorUsername || null),
             remarks: null,
@@ -4557,6 +4563,8 @@ class ExamService {
                 provider: 'ppg',
                 orderId: dto.razorpayOrderId || ppgPaymentId,
                 paymentId: ppgPaymentId,
+                ppgPaymentId: ppgPaymentId || null,
+                providerPaymentId: providerPaymentId || null,
                 signature: dto.razorpaySignature,
                 event: 'checkout_verified',
             }),
@@ -4566,7 +4574,9 @@ class ExamService {
         await this.feeRecordRepo.update(feeRecord.id, { status: FeeStatus.PAID });
 
         await this.syncPaymentToFeeManagement(savedPayment, feeRecord, {
-            gatewayPaymentId: ppgPaymentId,
+            gatewayPaymentId: resolvedGatewayRef,
+            ppgPaymentId: ppgPaymentId || undefined,
+            referenceNo: resolvedGatewayRef,
         });
 
         const refreshedPayment = await this.getPayment(savedPayment.id);
@@ -4600,6 +4610,7 @@ class ExamService {
                 feeRecordId: feeRecordIdFromNotes ? parseInt(String(feeRecordIdFromNotes), 10) : undefined,
                 razorpayOrderId: businessRef || ppgPaymentId,
                 razorpayPaymentId: ppgPaymentId,
+                providerPaymentId: data.providerPaymentId || undefined,
                 razorpaySignature: 'ppg_webhook',
                 actor: {
                     fullName: data.notes?.collectorFullName || 'Online Portal',

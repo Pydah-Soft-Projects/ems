@@ -142,6 +142,7 @@ function registerFeeManagementModels(connection) {
           referenceNo: { type: String },
           referenceDate: { type: Date },
           gatewayPaymentId: { type: String, unique: true, sparse: true },
+          ppgPaymentId: { type: String },
           remarks: { type: String },
           semester: { type: String },
           studentYear: { type: String },
