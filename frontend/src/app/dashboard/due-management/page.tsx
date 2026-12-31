@@ -406,7 +406,7 @@ export default function DueManagementPage() {
     };
   }, [studentRequestFilters]);
 
-  // Auto-apply college condonation slabs to students without a saved override or manual edit
+  // Auto-apply college condonation slabs and clear stale unpaid condonations
   useEffect(() => {
     if (students.length === 0) return;
     setCondonationMap((prev) => {
@@ -414,14 +414,29 @@ export default function DueManagementPage() {
       const next = { ...prev };
       for (const student of students) {
         const key = studentRowKey(student);
-        if (Object.prototype.hasOwnProperty.call(savedCondonationMap, key)) continue;
         if (manualCondonationEditsRef.current.has(key)) continue;
+        const saved = savedCondonationMap[key];
+        if (saved?.paid) continue;
+
         const rawEdited = editedAttendanceMap[key];
         const editedPct =
           rawEdited !== undefined && rawEdited.trim() !== '' && Number.isFinite(Number(rawEdited))
             ? Number(rawEdited)
             : null;
         const policy = resolveAttendancePolicy(student, configsByCollegeId, collegeIdByName, editedPct);
+
+        if (saved) {
+          const cId =
+            student.collegeId ??
+            (student.college ? collegeIdByName[student.college.trim().toLowerCase()] : undefined);
+          const hasConfig = cId != null && configsByCollegeId[cId] != null;
+          if (hasConfig && !policy.matchedSlab && Object.prototype.hasOwnProperty.call(next, key)) {
+            delete next[key];
+            changed = true;
+          }
+          continue;
+        }
+
         if (policy.matchedSlab) {
           const targetAmt = String(policy.matchedSlab.amount);
           const cur = prev[key];
@@ -440,7 +455,7 @@ export default function DueManagementPage() {
       }
       return changed ? next : prev;
     });
-  }, [collegeIdByName, configsByCollegeId, savedCondonationMap, students]);
+  }, [collegeIdByName, configsByCollegeId, editedAttendanceMap, savedCondonationMap, students]);
 
   // Sync config editor when selecting a college + academic year in Configuration tab
   useEffect(() => {
