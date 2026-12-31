@@ -99,7 +99,7 @@ function resolveAttendancePolicy(
   }
 
   for (const slab of sortedSlabs) {
-    if (attendance >= slab.minPercent && attendance <= slab.maxPercent) {
+    if (attendance >= slab.minPercent && attendance < slab.maxPercent) {
       return { detained: false, belowMin: false, matchedSlab: slab };
     }
   }
