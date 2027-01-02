@@ -143,6 +143,7 @@ export default function DueManagementPage() {
   });
   const [selectedStudent, setSelectedStudent] = useState<SdmsStudent | null>(null);
   const [savingAll, setSavingAll] = useState(false);
+  const [savingRowKey, setSavingRowKey] = useState<string | null>(null);
   const [permitDialogOpen, setPermitDialogOpen] = useState(false);
   const [permitDateInput, setPermitDateInput] = useState('');
   const [permitReasonInput, setPermitReasonInput] = useState('');
@@ -908,6 +909,96 @@ export default function DueManagementPage() {
       toast.push('Saved locally; failed to sync to database.', 'danger');
     } finally {
       setSavingAll(false);
+    }
+  }
+
+  async function handleSaveSingleStudentCondonation(student: SdmsStudent) {
+    const key = studentRowKey(student);
+    const condonation = condonationMap[key];
+    if (!condonation?.enabled || condonation.amount.trim() === '') return;
+
+    if (condonation.paid) {
+      const slabAmt = Number(condonation.amount);
+      const rawPaid = (condonation.paidAmount ?? condonation.amount).trim();
+      const paidAmt = rawPaid === '' ? slabAmt : Number(rawPaid);
+      if (!Number.isFinite(paidAmt) || paidAmt < 0) {
+        toast.push(
+          `Invalid paid amount for ${student.studentName} (${student.pinNo || student.admissionNumber || ''}).`,
+          'danger',
+        );
+        return;
+      }
+      if (paidAmt < slabAmt && !(condonation.remarks || '').trim()) {
+        toast.push(
+          `Remarks are mandatory for ${student.studentName} (${student.pinNo || student.admissionNumber || ''}) because paid ₹${paidAmt} is less than ₹${slabAmt}.`,
+          'danger',
+        );
+        return;
+      }
+    }
+
+    const feeOverride = feeStatusOverrideMap[key];
+    const effectiveFeeStatus =
+      feeOverride?.feeStatus ??
+      (student.feeStatus ? String(student.feeStatus).trim().toLowerCase() : null);
+    const effectivePermitDate =
+      feeOverride?.permitEndingDate ?? student.permitEndingDate ?? null;
+    const effectivePermitRemarks =
+      feeOverride?.permitRemarks ?? student.permitRemarks ?? null;
+
+    setSavingRowKey(key);
+    try {
+      await api.saveDueOverride({
+        studentId: student.id,
+        academicYearId: selectedAcademicYear?.id ?? null,
+        academicYearLabel: selectedAcademicYear?.yearLabel ?? null,
+        semester: semesterFilter ? Number(semesterFilter) : null,
+        pinNo: student.pinNo ?? null,
+        admissionNumber: student.admissionNumber ?? null,
+        feeStatus: effectiveFeeStatus,
+        permitEndingDate: effectivePermitDate,
+        permitRemarks: effectivePermitRemarks,
+        condonationEnabled: Boolean(condonation?.enabled),
+        condonationAmount:
+          condonation?.enabled && condonation.amount.trim() !== ''
+            ? Number(condonation.amount)
+            : null,
+        condonationPaid: Boolean(condonation?.enabled && condonation.paid),
+        condonationPaidAmount:
+          condonation?.enabled &&
+          (condonation.paidAmount ?? condonation.amount ?? '').trim() !== ''
+            ? Number(condonation.paidAmount ?? condonation.amount)
+            : null,
+        condonationRemarks:
+          condonation?.enabled && condonation.remarks?.trim()
+            ? condonation.remarks.trim()
+            : null,
+        editedAttendancePercentage:
+          editedAttendanceMap[key] !== undefined && editedAttendanceMap[key].trim() !== ''
+            ? Number(editedAttendanceMap[key])
+            : null,
+        isDetained: isStudentDetained(student),
+      });
+
+      manualCondonationEditsRef.current.delete(key);
+      setSavedCondonationMap((prev) => ({
+        ...prev,
+        [key]: { ...condonation },
+      }));
+      setSavedEditedAttendanceMap((prev) => {
+        const next = { ...prev };
+        if (editedAttendanceMap[key] !== undefined) {
+          next[key] = editedAttendanceMap[key];
+        } else {
+          delete next[key];
+        }
+        return next;
+      });
+      toast.push(`Saved condonation for ${student.studentName}.`, 'success');
+    } catch {
+      toast.push(`Failed to save condonation for ${student.studentName}.`, 'danger');
+    } finally {
+      setSavingRowKey(null);
     }
   }
 
@@ -1863,6 +1954,14 @@ export default function DueManagementPage() {
                                             : 'border-[var(--border)] focus:border-[var(--primary)]'
                                         }`}
                                       />
+                                      <button
+                                        type="button"
+                                        disabled={savingRowKey === key || savingAll}
+                                        onClick={() => handleSaveSingleStudentCondonation(student)}
+                                        className="self-start rounded-[var(--radius-sm)] bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                                      >
+                                        {savingRowKey === key ? 'Saving...' : 'Save'}
+                                      </button>
                                     </div>
                                   );
                                 })()
