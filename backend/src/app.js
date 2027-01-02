@@ -58,12 +58,21 @@ function createApp(services) {
           typeof req.body === 'string' ? req.body : JSON.stringify(req.body),
         );
     const signature = req.headers['x-ppg-signature'] || req.headers['x-razorpay-signature'];
-    res.json(
-      await services.exam.handleRazorpayWebhook(
-        raw,
-        typeof signature === 'string' ? signature : undefined,
-      ),
-    );
+    const sigStr = typeof signature === 'string' ? signature : undefined;
+
+    // For PPG webhooks, acknowledge immediately so PPG's HTTP client never times out
+    // while EMS verifies with PPG, allocates a receipt, and posts to Fee Management.
+    if (req.headers['x-ppg-signature']) {
+      res.status(200).json({ ok: true, queued: true });
+      setImmediate(() => {
+        services.exam.handleRazorpayWebhook(raw, sigStr).catch((err) => {
+          console.error('[PPG Webhook Async Error]', err?.message || err);
+        });
+      });
+      return;
+    }
+
+    res.json(await services.exam.handleRazorpayWebhook(raw, sigStr));
   });
 
   app.post(
