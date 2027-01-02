@@ -4298,6 +4298,12 @@ class ExamService {
             }
         } catch {}
 
+        if (String(feeRecord.feeType || '').toUpperCase() !== 'CONDONATION') {
+            await this.assertNoOverdueDues(
+                sdmsStudent || { pinNo: feeRecord.studentRollNumber, rollNumber: feeRecord.studentRollNumber },
+            );
+        }
+
         const { collegeCode, courseCode } = await this.resolveCollegeAndCourseCodes(feeRecord, sdmsStudent);
         const orderTimestamp = Date.now();
         const businessReference = `EMS-FEE-${feeRecordId}-${orderTimestamp}`;
@@ -4536,6 +4542,11 @@ class ExamService {
         try {
             sdmsStudent = await this.sdms.findStudentByPin(feeRecord.studentRollNumber);
         } catch {}
+        if (String(feeRecord.feeType || '').toUpperCase() !== 'CONDONATION') {
+            await this.assertNoOverdueDues(
+                sdmsStudent || { pinNo: feeRecord.studentRollNumber, rollNumber: feeRecord.studentRollNumber },
+            );
+        }
         const { collegeCode, courseCode } = await this.resolveCollegeAndCourseCodes(feeRecord, sdmsStudent);
 
         // Atomically allocate the next receipt number from Fees API on SUCCESS only
@@ -4876,6 +4887,11 @@ class ExamService {
         try {
             sdmsStudent = await this.sdms.findStudentByPin(feeRecord.studentRollNumber);
         } catch {}
+        if (String(feeRecord.feeType || '').toUpperCase() !== 'CONDONATION') {
+            await this.assertNoOverdueDues(
+                sdmsStudent || { pinNo: feeRecord.studentRollNumber, rollNumber: feeRecord.studentRollNumber },
+            );
+        }
         const { collegeCode, courseCode } = await this.resolveCollegeAndCourseCodes(feeRecord, sdmsStudent);
         const receiptNumber = await this.allocateNextReceiptNumber({
             studentRollNumber: feeRecord.studentRollNumber,
