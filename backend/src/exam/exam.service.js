@@ -4113,9 +4113,15 @@ class ExamService {
                 .map((p) => p.receiptNumber)
                 .filter(Boolean);
 
+            // Only treat a payment as previously posted to Fee Management if `gw.feeManagement` metadata exists.
+            // Checking `p.receiptNumber` alone causes a false rollback if `postExamFeeTransaction` hasn't completed yet.
             const hasPostedMetadata = payments.some((p) => {
                 const gw = this.parseGateway(p.gatewayResponse);
-                return Boolean(gw?.feeManagement || p.receiptNumber);
+                return Boolean(
+                    gw?.feeManagement?.transactionId ||
+                    gw?.feeManagement?.synced ||
+                    gw?.feeManagement?.postedAt
+                );
             });
 
             const check = await this.feeManagement.checkTransactionStatusForFeeRecord({
