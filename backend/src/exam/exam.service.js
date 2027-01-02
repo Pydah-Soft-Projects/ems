@@ -4605,6 +4605,25 @@ class ExamService {
             const ppgPaymentId = data.paymentId || data.id || '';
             const feeRecordIdFromNotes = data.notes?.feeRecordId || payload.notes?.feeRecordId;
 
+            // If this exam payment originated from SDMS Mobile App (SDMS-...) and has no EMS feeRecordId,
+            // forward the webhook to SDMS backend so SDMS records it in Fees & EMS instead of 404ing here.
+            if (!feeRecordIdFromNotes && businessRef && String(businessRef).startsWith('SDMS-')) {
+                const sdmsWebhookUrl = process.env.SDMS_PPG_WEBHOOK_URL || 'https://sdms-backend.pydah.edu.in/api/payments/webhook';
+                try {
+                    await fetch(sdmsWebhookUrl, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            ...(signatureHeader ? { 'x-ppg-signature': signatureHeader } : {}),
+                        },
+                        body: JSON.stringify(payload),
+                    });
+                } catch (fwdErr) {
+                    log.warn({ err: fwdErr.message, businessRef }, 'Failed to forward SDMS exam webhook');
+                }
+                return { ok: true, forwardedToSdms: true, businessReference: businessRef };
+            }
+
             const res = await this.verifyRazorpayPayment({
                 businessReference: businessRef,
                 feeRecordId: feeRecordIdFromNotes ? parseInt(String(feeRecordIdFromNotes), 10) : undefined,
