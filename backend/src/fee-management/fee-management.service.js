@@ -416,7 +416,7 @@ class FeeManagementService {
       parts.push(t.charAt(0).toUpperCase() + t.slice(1).toLowerCase());
     }
     if (Array.isArray(options?.subjectNames) && options.subjectNames.length > 0) {
-      parts.push(`Subjects: ${options.subjectNames.join(', ')}`);
+      parts.push(`Subjects (${options.subjectNames.length}): ${options.subjectNames.join(', ')}`);
     }
     const base = parts.length > 0 ? `${prefix} — ${parts.join(' • ')}` : prefix;
     const extra = customRemarks ? String(customRemarks).trim() : '';
